@@ -7,6 +7,7 @@
     "build:h5": "vite build --mode h5",
     "dev:h5": "vite --mode h5",
     "dev:embedded": "node scripts/dev-embedded.js",
+    "start": "node scripts/start-server.js",
     "build:mp-weixin": "uni build --platform mp-weixin",
     "dev:mp-weixin": "uni --platform mp-weixin",
     "server": "node server/embedded-server.js",
