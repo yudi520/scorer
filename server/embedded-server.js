@@ -40,15 +40,16 @@ class EmbeddedServer {
           console.log('局域网地址:', info.lanUrl);
           console.log('✅ WebSocket 服务已就绪');
           console.log('✅ HTTP 服务已就绪');
+          resolve(info);
+        }).catch(err => {
+          console.error('获取服务器信息失败:', err);
+          resolve(null);
         });
-      }).catch(err => {
-        console.error('启动失败:', err);
-        reject(err);
       });
 
       // 监听错误事件
       this.httpServer.on('error', (err) => {
-        console.error('服务器错误:', err);
+        console.error('HTTP 服务器错误:', err);
         reject(err);
       });
     });
@@ -316,6 +317,7 @@ class EmbeddedServer {
     };
 
     room.players.push(newPlayer);
+    this.currentRoom = room;
 
     // 广播给房间所有人
     this.broadcastToRoom(room.id, {
@@ -399,7 +401,7 @@ class EmbeddedServer {
     };
 
     room.operations.push(operation);
-    room.poolAmount += operation.amount; // 加上负数
+    room.poolAmount += operation.amount;
 
     // 广播给房间所有人
     this.broadcastToRoom(roomId, {
