@@ -28,10 +28,9 @@ const { spawn } = require('child_process');
 console.log('正在启动服务器...');
 const serverPath = path.join(__dirname, '../server/embedded-server.js');
 
-// 使用 pipe 来捕获输出
 const server = spawn('node', [serverPath], {
   stdio: ['pipe', 'pipe', 'inherit'],
-  shell: false  // 不使用 shell
+  shell: true
 });
 
 // 收集所有输出
