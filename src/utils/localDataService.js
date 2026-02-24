@@ -85,57 +85,69 @@ class LocalDataService {
 
   /**
    * 创建房间
-   * @param {Object} data - 房间数据 { name, playerName }
+   * @param {Object} data - 房间数据 { name, playerName, playerCount, initialFund }
    * @returns {Object} roomCreated 事件数据
    */
   createRoom(data) {
-    const { name, playerName } = data;
-
-    // 检查房间名称是否已存在
-    const existingRoom = Array.from(this.rooms.values()).find(
-      room => room.name === name
-    );
-    if (existingRoom) {
-      this.emit('error', {
-        message: '房间名称已存在'
-      });
-      return;
-    }
+    const { name, playerName, playerCount = 2, initialFund = 0 } = data;
 
     // 创建新房间
     const roomId = this._generateId();
     const inviteCode = this.generateInviteCode();
 
+    // 创建房主
+    const creator = {
+      id: this._generateId(),
+      name: playerName,
+      isCreator: true,
+      joinedAt: Date.now()
+    };
+
     const room = {
       id: roomId,
       name: name,
       inviteCode: inviteCode,
-      players: [
-        {
-          id: this._generateId(),
-          name: playerName,
-          isHost: true,
-          joinedAt: Date.now()
-        }
-      ],
-      funds: [],
+      players: [creator],
+      funds: initialFund > 0 ? [{
+        id: this._generateId(),
+        playerId: creator.id,
+        amount: initialFund,
+        timestamp: Date.now(),
+        description: '初始资金',
+        playerName: playerName
+      }] : [],
+      fundRecords: initialFund > 0 ? [{
+        id: this._generateId(),
+        playerId: creator.id,
+        amount: initialFund,
+        timestamp: Date.now(),
+        description: '初始资金',
+        playerName: playerName
+      }] : [],
+      teaRecords: [],
       teaFees: [],
+      playerCount: playerCount,
+      initialFund: initialFund,
       createdAt: Date.now(),
       status: 'active'
     };
+
+    // 添加其他虚拟玩家（如果是单机使用）
+    for (let i = 1; i < playerCount; i++) {
+      room.players.push({
+        id: this._generateId(),
+        name: `玩家${i + 1}`,
+        isCreator: false,
+        joinedAt: Date.now() + i
+      });
+    }
 
     this.rooms.set(roomId, room);
     this.currentRoom = room;
 
     // 触发 roomCreated 事件
     this.emit('roomCreated', {
-      room: {
-        id: room.id,
-        name: room.name,
-        inviteCode: room.inviteCode,
-        playerCount: room.players.length
-      },
-      player: room.players[0]
+      room: room
     });
 
     console.log(`房间已创建: ${name} (${inviteCode})`);
@@ -165,8 +177,10 @@ class LocalDataService {
     // 检查玩家是否已在房间中
     const existingPlayer = room.players.find(p => p.name === playerName);
     if (existingPlayer) {
-      this.emit('error', {
-        message: '玩家已在此房间中'
+      // 如果玩家已存在，直接返回房间（允许重连）
+      this.currentRoom = room;
+      this.emit('roomJoined', {
+        room: room
       });
       return;
     }
@@ -175,7 +189,7 @@ class LocalDataService {
     const newPlayer = {
       id: this._generateId(),
       name: playerName,
-      isHost: false,
+      isCreator: false,
       joinedAt: Date.now()
     };
 
@@ -184,14 +198,7 @@ class LocalDataService {
 
     // 触发 roomJoined 事件
     this.emit('roomJoined', {
-      room: {
-        id: room.id,
-        name: room.name,
-        inviteCode: room.inviteCode,
-        playerCount: room.players.length,
-        players: room.players
-      },
-      player: newPlayer
+      room: room
     });
 
     console.log(`玩家 ${playerName} 加入房间 ${room.name}`);
@@ -199,12 +206,57 @@ class LocalDataService {
   }
 
   /**
+   * 添加玩家到房间
+   * @param {Object} data - 玩家数据 { roomId, playerName }
+   * @returns {Object} playerAdded 事件数据
+   */
+  addPlayer(data) {
+    const { roomId, playerName } = data;
+    const room = this.rooms.get(roomId) || this.currentRoom;
+
+    if (!room) {
+      this.emit('error', {
+        message: '房间不存在'
+      });
+      return;
+    }
+
+    // 检查玩家是否已存在
+    const existingPlayer = room.players.find(p => p.name === playerName);
+    if (existingPlayer) {
+      this.emit('error', {
+        message: '玩家已存在'
+      });
+      return;
+    }
+
+    // 添加新玩家
+    const newPlayer = {
+      id: this._generateId(),
+      name: playerName,
+      isCreator: false,
+      joinedAt: Date.now()
+    };
+
+    room.players.push(newPlayer);
+
+    // 触发 playerAdded 事件
+    this.emit('playerAdded', {
+      room: room,
+      player: newPlayer
+    });
+
+    console.log(`玩家 ${playerName} 已添加到房间`);
+    return newPlayer;
+  }
+
+  /**
    * 增加资金
-   * @param {Object} data - 资金数据 { roomId, playerId, amount, description }
+   * @param {Object} data - 资金数据 { roomId, playerName, amount, description }
    * @returns {Object} fundAdded 事件数据
    */
   addFund(data) {
-    const { roomId, playerId, amount, description = '' } = data;
+    const { roomId, playerName, amount, description = '' } = data;
 
     const room = this.rooms.get(roomId) || this.currentRoom;
     if (!room) {
@@ -214,27 +266,28 @@ class LocalDataService {
       return;
     }
 
+    // 找到玩家ID
+    const player = room.players.find(p => p.name === playerName);
+    const playerId = player ? player.id : room.players[0].id;
+
     const fund = {
       id: this._generateId(),
-      playerId,
+      playerId: playerId,
       amount: parseFloat(amount),
       timestamp: Date.now(),
-      description
+      description,
+      playerName: playerName
     };
 
+    // 添加到两个数组（兼容新旧代码）
     room.funds.push(fund);
+    if (!room.fundRecords) room.fundRecords = [];
+    room.fundRecords.push(fund);
 
     // 触发 fundAdded 事件
     this.emit('fundAdded', {
       roomId: room.id,
-      fund: {
-        id: fund.id,
-        playerId: fund.playerId,
-        amount: fund.amount,
-        timestamp: fund.timestamp,
-        description: fund.description,
-        playerName: room.players.find(p => p.id === playerId)?.name || '未知'
-      }
+      fund: fund
     });
 
     console.log(`资金已添加: ${amount}元 (${description || '无描述'})`);
@@ -243,11 +296,11 @@ class LocalDataService {
 
   /**
    * 减少资金
-   * @param {Object} data - 资金数据 { roomId, playerId, amount, description }
+   * @param {Object} data - 资金数据 { roomId, playerName, amount, description }
    * @returns {Object} fundSubtracted 事件数据
    */
   subtractFund(data) {
-    const { roomId, playerId, amount, description = '' } = data;
+    const { roomId, playerName, amount, description = '' } = data;
 
     const room = this.rooms.get(roomId) || this.currentRoom;
     if (!room) {
@@ -257,27 +310,28 @@ class LocalDataService {
       return;
     }
 
+    // 找到玩家ID
+    const player = room.players.find(p => p.name === playerName);
+    const playerId = player ? player.id : room.players[0].id;
+
     const fund = {
       id: this._generateId(),
-      playerId,
+      playerId: playerId,
       amount: -parseFloat(amount), // 负数表示减少
       timestamp: Date.now(),
-      description
+      description,
+      playerName: playerName
     };
 
+    // 添加到两个数组
     room.funds.push(fund);
+    if (!room.fundRecords) room.fundRecords = [];
+    room.fundRecords.push(fund);
 
     // 触发 fundSubtracted 事件
     this.emit('fundSubtracted', {
       roomId: room.id,
-      fund: {
-        id: fund.id,
-        playerId: fund.playerId,
-        amount: fund.amount,
-        timestamp: fund.timestamp,
-        description: fund.description,
-        playerName: room.players.find(p => p.id === playerId)?.name || '未知'
-      }
+      fund: fund
     });
 
     console.log(`资金已减少: ${amount}元 (${description || '无描述'})`);
@@ -286,11 +340,11 @@ class LocalDataService {
 
   /**
    * 添加茶水费
-   * @param {Object} data - 茶水费数据 { roomId, amount, description }
+   * @param {Object} data - 茶水费数据 { roomId, playerName, amount, description }
    * @returns {Object} teaFeeAdded 事件数据
    */
   addTeaFee(data) {
-    const { roomId, amount, description = '' } = data;
+    const { roomId, playerName, amount, description = '' } = data;
 
     const room = this.rooms.get(roomId) || this.currentRoom;
     if (!room) {
@@ -304,20 +358,19 @@ class LocalDataService {
       id: this._generateId(),
       amount: parseFloat(amount),
       timestamp: Date.now(),
-      description
+      description,
+      playerName: playerName
     };
 
+    // 添加到两个数组
     room.teaFees.push(teaFee);
+    if (!room.teaRecords) room.teaRecords = [];
+    room.teaRecords.push(teaFee);
 
     // 触发 teaFeeAdded 事件
     this.emit('teaFeeAdded', {
       roomId: room.id,
-      teaFee: {
-        id: teaFee.id,
-        amount: teaFee.amount,
-        timestamp: teaFee.timestamp,
-        description: teaFee.description
-      }
+      teaFee: teaFee
     });
 
     console.log(`茶水费已添加: ${amount}元 (${description || '无描述'})`);
