@@ -20,27 +20,38 @@ class EmbeddedServer {
    * 启动服务器
    */
   start() {
-    // 创建 HTTP 服务器
-    this.httpServer = http.createServer((req, res) => {
-      this.handleHttpRequest(req, res);
-    });
+    return new Promise((resolve, reject) => {
+      // 创建 HTTP 服务器
+      this.httpServer = http.createServer((req, res) => {
+        this.handleHttpRequest(req, res);
+      });
 
-    // 创建 WebSocket 服务器
-    this.wsServer = new WebSocket.Server({ server: this.httpServer });
+      // 创建 WebSocket 服务器
+      this.wsServer = new WebSocket.Server({ server: this.httpServer });
 
-    this.wsServer.on('connection', (ws, req) => {
-      this.handleWebSocketConnection(ws, req);
-    });
+      this.wsServer.on('connection', (ws, req) => {
+        this.handleWebSocketConnection(ws, req);
+      });
 
-    // 启动监听
-    this.httpServer.listen(this.port, '0.0.0.0', () => {
-      console.log(`服务器已启动: http://0.0.0.0:${this.port}`);
-      this.getServerInfo().then(info => {
-        console.log('局域网地址:', info.lanUrl);
+      // 启动监听
+      this.httpServer.listen(this.port, '0.0.0.0', () => {
+        console.log(`服务器已启动: http://0.0.0.0:${this.port}`);
+        this.getServerInfo().then(info => {
+          console.log('局域网地址:', info.lanUrl);
+          console.log('✅ WebSocket 服务已就绪');
+          console.log('✅ HTTP 服务已就绪');
+        });
+      }).catch(err => {
+        console.error('启动失败:', err);
+        reject(err);
+      });
+
+      // 监听错误事件
+      this.httpServer.on('error', (err) => {
+        console.error('服务器错误:', err);
+        reject(err);
       });
     });
-
-    return this.getServerInfo();
   }
 
   /**
