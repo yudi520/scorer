@@ -1,5 +1,5 @@
 /**
- * 嵌入式服务器 - 在 Cordova APK 中运行
+ * 嵌入式服务器 - 简化版
  * 提供 WebSocket 和 HTTP 静态文件服务
  */
 
@@ -20,7 +20,7 @@ class EmbeddedServer {
    * 启动服务器
    */
   start() {
-    return new Promise((resolve, reject) => {
+    try {
       // 创建 HTTP 服务器
       this.httpServer = http.createServer((req, res) => {
         this.handleHttpRequest(req, res);
@@ -35,26 +35,25 @@ class EmbeddedServer {
 
       // 启动监听
       this.httpServer.listen(this.port, '0.0.0.0', () => {
-        console.log(`服务器已启动: http://0.0.0.0:${this.port}`);
-
-        // 直接返回，不获取 IP 地址
-        resolve({
-          port: this.port,
-          lanUrl: `http://localhost:${this.port}`,
-          qrCodeUrl: `http://localhost:${this.port}`
-        });
+        console.log('✅ 服务器已启动在端口', this.port);
+        console.log('📝 访问地址: http://localhost:' + this.port);
       });
 
-      // 监听错误事件
+      // 错误处理
       this.httpServer.on('error', (err) => {
-        console.error('HTTP 服务器错误:', err);
-        reject(err);
+        console.error('❌ HTTP 服务器错误:', err);
+        process.exit(1);
       });
-    });
+
+      return this.getServerInfo();
+    } catch (err) {
+      console.error('❌ 启动失败:', err);
+      process.exit(1);
+    }
   }
 
   /**
-   * 获取服务器信息（简化版）
+   * 获取服务器信息
    */
   getServerInfo() {
     return {
