@@ -4,8 +4,10 @@
   "description": "计分器 H5 应用",
   "main": "main.js",
   "scripts": {
-    "build:h5": "uni build --platform h5",
-    "dev:h5": "uni --platform h5"
+    "build:h5": "vite build --mode h5",
+    "dev:h5": "vite --mode h5",
+    "build:mp-weixin": "uni build --platform mp-weixin",
+    "dev:mp-weixin": "uni --platform mp-weixin"
   },
   "dependencies": {
     "@dcloudio/uni-app": "3.0.0-alpha-5000120260211001",
