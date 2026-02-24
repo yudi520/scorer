@@ -66,22 +66,18 @@ export default {
 			});
 		};
 
-		const handleSocketMessage = (message) => {
-			switch (message.type) {
-				case 'TEA_LIST':
-					teaAmount.value = message.data.totalAmount || 0;
-					teaHistory.value = message.data.list || [];
-					break;
-			}
+		const handleTeaList = (message) => {
+			teaAmount.value = message.data.totalAmount || 0;
+			teaHistory.value = message.data.list || [];
 		};
 
 		onMounted(() => {
-			socketService.addMessageListener(handleSocketMessage);
+			socketService.on('TEA_LIST', handleTeaList);
 			loadTeaData();
 		});
 
 		onUnmounted(() => {
-			socketService.removeMessageListener(handleSocketMessage);
+			socketService.off('TEA_LIST', handleTeaList);
 		});
 
 		return {

@@ -83,30 +83,29 @@ export default {
 			});
 		};
 
-		const handleSocketMessage = (message) => {
-			switch (message.type) {
-				case 'SETTLE_LIST':
-					totalAmount.value = message.data.totalAmount || 0;
-					perPersonAmount.value = message.data.perPersonAmount || 0;
-					settleList.value = message.data.list || [];
-					break;
-				case 'SETTLE_SUCCESS':
-					uni.showToast({
-						title: '结算成功',
-						icon: 'success',
-					});
-					loadSettleData();
-					break;
-			}
+		const handleSettleList = (message) => {
+			totalAmount.value = message.data.totalAmount || 0;
+			perPersonAmount.value = message.data.perPersonAmount || 0;
+			settleList.value = message.data.list || [];
+		};
+
+		const handleSettleSuccess = (message) => {
+			uni.showToast({
+				title: '结算成功',
+				icon: 'success',
+			});
+			loadSettleData();
 		};
 
 		onMounted(() => {
-			socketService.addMessageListener(handleSocketMessage);
+			socketService.on('SETTLE_LIST', handleSettleList);
+			socketService.on('SETTLE_SUCCESS', handleSettleSuccess);
 			loadSettleData();
 		});
 
 		onUnmounted(() => {
-			socketService.removeMessageListener(handleSocketMessage);
+			socketService.off('SETTLE_LIST', handleSettleList);
+			socketService.off('SETTLE_SUCCESS', handleSettleSuccess);
 		});
 
 		return {
