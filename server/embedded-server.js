@@ -36,14 +36,12 @@ class EmbeddedServer {
       // 启动监听
       this.httpServer.listen(this.port, '0.0.0.0', () => {
         console.log(`服务器已启动: http://0.0.0.0:${this.port}`);
-        this.getServerInfo().then(info => {
-          console.log('局域网地址:', info.lanUrl);
-          console.log('✅ WebSocket 服务已就绪');
-          console.log('✅ HTTP 服务已就绪');
-          resolve(info);
-        }).catch(err => {
-          console.error('获取服务器信息失败:', err);
-          resolve(null);
+
+        // 直接返回，不获取 IP 地址
+        resolve({
+          port: this.port,
+          lanUrl: `http://localhost:${this.port}`,
+          qrCodeUrl: `http://localhost:${this.port}`
         });
       });
 
@@ -56,27 +54,13 @@ class EmbeddedServer {
   }
 
   /**
-   * 获取服务器信息
+   * 获取服务器信息（简化版）
    */
-  async getServerInfo() {
-    // 获取本机 IP 地址
-    const os = require('os');
-    const interfaces = os.networkInterfaces();
-    let lanIp = 'localhost';
-
-    for (const name of Object.keys(interfaces)) {
-      for (const iface of interfaces[name]) {
-        if (iface.family === 'IPv4' && !iface.internal) {
-          lanIp = iface.address;
-          break;
-        }
-      }
-    }
-
+  getServerInfo() {
     return {
       port: this.port,
-      lanUrl: `http://${lanIp}:${this.port}`,
-      qrCodeUrl: `http://${lanIp}:${this.port}`
+      lanUrl: `http://localhost:${this.port}`,
+      qrCodeUrl: `http://localhost:${this.port}`
     };
   }
 
@@ -105,10 +89,9 @@ class EmbeddedServer {
 
     switch (path) {
       case 'server-info':
-        this.getServerInfo().then(info => {
-          res.writeHead(200);
-          res.end(JSON.stringify(info));
-        });
+        const info = this.getServerInfo();
+        res.writeHead(200);
+        res.end(JSON.stringify(info));
         break;
 
       case 'rooms':
