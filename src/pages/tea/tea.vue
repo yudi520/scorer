@@ -19,12 +19,11 @@
 				>
 					<view class="item-left">
 						<text class="item-amount">¥{{ item.amount }}</text>
-						<text class="item-time">{{ formatTime(item.createTime) }}</text>
+						<text class="item-time">{{ formatTime(item.timestamp) }}</text>
 					</view>
 					<view class="item-right">
-						<text class="item-payer">付款人: {{ item.payerName }}</text>
-						<text class="item-remark" v-if="item.remark">{{
-							item.remark
+						<text class="item-remark" v-if="item.description">{{
+							item.description
 						}}</text>
 					</view>
 				</view>
@@ -37,7 +36,7 @@
 </template>
 
 <script>
-import socketService from '@/utils/socket.js'
+import localDataService from '@/utils/localDataService.js'
 
 export default {
   data() {
@@ -45,27 +44,29 @@ export default {
       teaAmount: 0,
       teaHistory: [],
       currentRoom: null,
-      teaListHandler: null
+      teaFeeAddedHandler: null
     }
   },
 
   onLoad() {
     this.loadTeaData();
-    this.setupSocketListeners();
+    this.setupListeners();
   },
 
   onUnload() {
-    if (this.teaListHandler) {
-      socketService.off('TEA_LIST', this.teaListHandler);
+    if (this.teaFeeAddedHandler) {
+      localDataService.off('teaFeeAdded', this.teaFeeAddedHandler);
     }
   },
 
   methods: {
     loadTeaData() {
-      const room = uni.getStorageSync('currentRoom');
+      const room = localDataService.getCurrentRoom();
+      const storageRoom = uni.getStorageSync('currentRoom');
 
-      // Add validation that currentRoom exists in storage
-      if (!room || !room.id) {
+      this.currentRoom = room || storageRoom;
+
+      if (!this.currentRoom || !this.currentRoom.id) {
         uni.showToast({
           title: '房间信息无效',
           icon: 'none'
@@ -76,26 +77,47 @@ export default {
         return;
       }
 
-      this.currentRoom = room;
-
-      socketService.send({
-        type: 'GET_TEA_LIST',
-        data: {},
-      });
+      this.calculateTeaTotal();
     },
 
-    setupSocketListeners() {
-      // Store listener callback for proper cleanup
-      this.teaListHandler = (message) => {
-        this.teaAmount = message.data.totalAmount || 0;
-        this.teaHistory = message.data.list || [];
+    setupListeners() {
+      this.teaFeeAddedHandler = (data) => {
+        if (data.teaFee) {
+          this.teaHistory.push(data.teaFee);
+          this.calculateTeaTotal();
+          uni.showToast({ title: '茶水费已添加', icon: 'success' });
+        }
       };
-      socketService.on('TEA_LIST', this.teaListHandler);
+      localDataService.on('teaFeeAdded', this.teaFeeAddedHandler);
+    },
+
+    calculateTeaTotal() {
+      const total = this.teaHistory.reduce((sum, item) => sum + item.amount, 0);
+      this.teaAmount = total;
     },
 
     handleAddTea() {
-      uni.navigateTo({
-        url: '/pages/add-tea/add-tea',
+      uni.showModal({
+        title: '添加茶水费',
+        content: '请输入茶水费金额',
+        editable: true,
+        placeholderText: '请输入金额',
+        success: (res) => {
+          if (res.confirm && res.content) {
+            const amount = parseFloat(res.content);
+
+            if (isNaN(amount) || amount <= 0) {
+              uni.showToast({ title: '请输入有效金额', icon: 'none' });
+              return;
+            }
+
+            localDataService.addTeaFee({
+              roomId: this.currentRoom.id,
+              amount: amount,
+              description: '茶水费'
+            });
+          }
+        }
       });
     },
 

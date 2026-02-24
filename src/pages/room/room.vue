@@ -2,7 +2,7 @@
   <view class="container">
     <view class="room-header">
       <text class="room-name">{{ room.name }}</text>
-      <text class="room-code">邀请码: {{ room.code }}</text>
+      <text class="room-code">邀请码: {{ room.inviteCode }}</text>
     </view>
 
     <view class="tabs">
@@ -50,60 +50,48 @@
 </template>
 
 <script>
-import socketService from '@/utils/socket.js'
+import localDataService from '@/utils/localDataService.js'
 
 export default {
   data() {
     return {
       room: {},
-      currentTab: 'fund',
-      roomUpdatedHandler: null
+      currentTab: 'fund'
     }
   },
 
   onLoad() {
-    const room = uni.getStorageSync('currentRoom');
-
-    // Add validation that currentRoom exists in storage
-    if (!room || !room.id) {
-      uni.showToast({
-        title: '房间信息无效，请重新创建房间',
-        icon: 'none',
-        duration: 2000
-      });
-      setTimeout(() => {
-        uni.redirectTo({
-          url: '/pages/room/create/create'
-        });
-      }, 2000);
-      return;
-    }
-
-    this.room = room;
-    this.setupListeners();
-  },
-
-  setupListeners() {
-    // Store listener callback reference for proper cleanup
-    this.roomUpdatedHandler = (data) => {
-      if (data.room) {
-        this.room = data.room;
-        uni.setStorageSync('currentRoom', data.room);
-      }
-    };
-    socketService.on('roomUpdated', this.roomUpdatedHandler);
+    this.loadRoomData();
   },
 
   methods: {
+    loadRoomData() {
+      const room = localDataService.getCurrentRoom();
+
+      if (!room || !room.id) {
+        const storageRoom = uni.getStorageSync('currentRoom');
+        if (!storageRoom || !storageRoom.id) {
+          uni.showToast({
+            title: '房间信息无效，请重新创建房间',
+            icon: 'none',
+            duration: 2000
+          });
+          setTimeout(() => {
+            uni.redirectTo({
+              url: '/pages/room/create/create'
+            });
+          }, 2000);
+          return;
+        }
+        this.room = storageRoom;
+      } else {
+        this.room = room;
+      }
+    },
+
     switchTab(e) {
       const tab = e.currentTarget.dataset.tab;
       this.currentTab = tab;
-    }
-  },
-
-  onUnload() {
-    if (this.roomUpdatedHandler) {
-      socketService.off('roomUpdated', this.roomUpdatedHandler);
     }
   }
 }

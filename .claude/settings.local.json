@@ -1,0 +1,13 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(test:*)",
+      "Bash(cd:*)",
+      "Bash(npm view:*)",
+      "Bash(cd E:\\\\others\\\\Mini-Program\\\\Scorer:*)",
+      "Bash(cat:*)",
+      "Bash(head:*)",
+      "Bash(tail:*)"
+    ]
+  }
+}

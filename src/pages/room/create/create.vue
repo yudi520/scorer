@@ -13,24 +13,13 @@
       </view>
 
       <view class="form-item">
-        <text class="label">初始资金</text>
+        <text class="label">玩家昵称</text>
         <input
           class="input"
-          type="number"
-          placeholder="请输入初始资金"
-          :value="initialFund"
-          @input="onInitialFundInput"
-        />
-      </view>
-
-      <view class="form-item">
-        <text class="label">玩家人数</text>
-        <input
-          class="input"
-          type="number"
-          placeholder="请输入玩家人数"
-          :value="playerCount"
-          @input="onPlayerCountInput"
+          placeholder="请输入您的昵称"
+          :value="playerName"
+          @input="onPlayerNameInput"
+          maxlength="20"
         />
       </view>
     </view>
@@ -40,14 +29,13 @@
 </template>
 
 <script>
-import socketService from '@/utils/socket.js'
+import localDataService from '@/utils/localDataService.js'
 
 export default {
   data() {
     return {
       roomName: '',
-      initialFund: '',
-      playerCount: ''
+      playerName: ''
     }
   },
 
@@ -56,48 +44,26 @@ export default {
       this.roomName = e.detail.value;
     },
 
-    onInitialFundInput(e) {
-      this.initialFund = e.detail.value;
-    },
-
-    onPlayerCountInput(e) {
-      this.playerCount = e.detail.value;
+    onPlayerNameInput(e) {
+      this.playerName = e.detail.value;
     },
 
     createRoom() {
-      const { roomName, initialFund, playerCount } = this;
+      const { roomName, playerName } = this;
 
       if (!roomName) {
         uni.showToast({ title: '请输入房间名称', icon: 'none' });
         return;
       }
 
-      if (!initialFund || isNaN(initialFund)) {
-        uni.showToast({ title: '请输入有效的初始资金', icon: 'none' });
+      if (!playerName) {
+        uni.showToast({ title: '请输入您的昵称', icon: 'none' });
         return;
       }
 
-      if (!playerCount || isNaN(playerCount) || playerCount < 2) {
-        uni.showToast({ title: '玩家人数至少2人', icon: 'none' });
-        return;
-      }
-
-      const userInfo = uni.getStorageSync('userInfo');
-
-      // Add null check for userInfo
-      if (!userInfo || !userInfo.openid) {
-        uni.hideLoading();
-        uni.showToast({ title: '用户信息无效，请重新登录', icon: 'none' });
-        return;
-      }
-
-      socketService.send({
-        type: 'createRoom',
+      localDataService.createRoom({
         name: roomName,
-        initialFund: parseFloat(initialFund),
-        playerCount: parseInt(playerCount),
-        openid: userInfo.openid,
-        nickname: userInfo.nickname
+        playerName: playerName
       });
 
       uni.showLoading({ title: '创建中...' });
@@ -105,20 +71,16 @@ export default {
   },
 
   onLoad() {
-    // Store listener callback reference for proper cleanup
     this.roomCreatedHandler = (data) => {
       uni.hideLoading();
 
-      // Validate room data
       if (!data.room || !data.room.id) {
         uni.showToast({ title: '房间数据无效', icon: 'none' });
         return;
       }
 
-      // Store room data to storage
       uni.setStorageSync('currentRoom', data.room);
 
-      // Navigate to room page
       uni.redirectTo({
         url: `/pages/room/room?id=${data.room.id}`,
         success: () => {
@@ -135,13 +97,13 @@ export default {
       uni.showToast({ title: data.message || '创建失败', icon: 'none' });
     };
 
-    socketService.on('roomCreated', this.roomCreatedHandler);
-    socketService.on('error', this.errorHandler);
+    localDataService.on('roomCreated', this.roomCreatedHandler);
+    localDataService.on('error', this.errorHandler);
   },
 
   onUnload() {
-    socketService.off('roomCreated', this.roomCreatedHandler);
-    socketService.off('error', this.errorHandler);
+    localDataService.off('roomCreated', this.roomCreatedHandler);
+    localDataService.off('error', this.errorHandler);
   }
 }
 </script>

@@ -1,9 +1,5 @@
 <template>
   <view class="container">
-    <view class="connection-status" v-if="!isConnected">
-      <text class="status-text">正在连接服务器...</text>
-    </view>
-
     <view class="header">
       <text class="title">计分器</text>
       <text class="subtitle">轻松管理房间账目</text>
@@ -20,13 +16,13 @@
         <view
           class="room-item"
           v-for="item in recentRooms"
-          :key="item.code"
+          :key="item.inviteCode"
           @tap="joinRoomById"
           :data-room="item"
         >
           <view class="room-info">
             <text class="room-name">{{ item.name }}</text>
-            <text class="room-code">邀请码: {{ item.code }}</text>
+            <text class="room-code">邀请码: {{ item.inviteCode }}</text>
           </view>
         </view>
       </view>
@@ -46,6 +42,13 @@
         <text class="modal-title">加入房间</text>
         <input
           class="input-field"
+          placeholder="请输入您的昵称"
+          maxlength="20"
+          @input="onNicknameInput"
+          :value="playerNickname"
+        />
+        <input
+          class="input-field"
           placeholder="请输入6位邀请码"
           maxlength="6"
           @input="onCodeInput"
@@ -61,34 +64,20 @@
 </template>
 
 <script>
-import socketService from '@/utils/socket.js';
-
-function generateOpenid() {
-  return 'user_' + Math.random().toString(36).substring(2, 15);
-}
-
-function formatTime(isoString) {
-  const date = new Date(isoString);
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
-  const hour = String(date.getHours()).padStart(2, '0');
-  const minute = String(date.getMinutes()).padStart(2, '0');
-  return `${month}-${day} ${hour}:${minute}`;
-}
+import localDataService from '@/utils/localDataService.js'
 
 export default {
   data() {
     return {
       showModal: false,
       joinCode: '',
-      recentRooms: [],
-      isConnecting: false,
-      isConnected: false
+      playerNickname: '',
+      recentRooms: []
     };
   },
 
   onLoad() {
-    this.initSocket();
+    this.setupListeners();
   },
 
   onShow() {
@@ -96,52 +85,26 @@ export default {
   },
 
   onUnload() {
-    socketService.off('roomJoined');
-    socketService.off('roomCreated');
-    socketService.off('error');
+    localDataService.off('roomJoined');
+    localDataService.off('roomCreated');
+    localDataService.off('error');
   },
 
   methods: {
-    async initSocket() {
-      if (this.isConnecting) return;
-
-      this.isConnecting = true;
-
-      let userInfo = uni.getStorageSync('userInfo');
-      if (!userInfo) {
-        userInfo = {
-          openid: generateOpenid(),
-          nickname: '玩家' + Math.floor(Math.random() * 1000)
-        };
-        uni.setStorageSync('userInfo', userInfo);
-      }
-
-      try {
-        await socketService.connect();
-        this.isConnected = true;
-        this.loadRecentRooms();
-        this.setupListeners();
-      } catch (err) {
-        uni.showToast({ title: '连接服务器失败', icon: 'none' });
-      } finally {
-        this.isConnecting = false;
-      }
-    },
-
     setupListeners() {
-      socketService.on('roomJoined', (data) => {
+      localDataService.on('roomJoined', (data) => {
         uni.setStorageSync('currentRoom', data.room);
         this.saveRecentRoom(data.room);
         uni.navigateTo({ url: '/pages/room/room' });
       });
 
-      socketService.on('roomCreated', (data) => {
+      localDataService.on('roomCreated', (data) => {
         uni.setStorageSync('currentRoom', data.room);
         this.saveRecentRoom(data.room);
         uni.navigateTo({ url: '/pages/room/room' });
       });
 
-      socketService.on('error', (data) => {
+      localDataService.on('error', (data) => {
         uni.showToast({ title: data.message, icon: 'none' });
       });
     },
@@ -153,7 +116,7 @@ export default {
 
     saveRecentRoom(room) {
       let recentRooms = uni.getStorageSync('recentRooms') || [];
-      recentRooms = recentRooms.filter(r => r.code !== room.code);
+      recentRooms = recentRooms.filter(r => r.inviteCode !== room.inviteCode);
       recentRooms.unshift(room);
       if (recentRooms.length > 5) {
         recentRooms = recentRooms.slice(0, 5);
@@ -171,11 +134,17 @@ export default {
     showJoinDialog() {
       this.showModal = true;
       this.joinCode = '';
+      this.playerNickname = '';
     },
 
     hideModal() {
       this.showModal = false;
       this.joinCode = '';
+      this.playerNickname = '';
+    },
+
+    onNicknameInput(e) {
+      this.playerNickname = e.detail.value;
     },
 
     onCodeInput(e) {
@@ -184,19 +153,21 @@ export default {
 
     confirmJoin() {
       const code = this.joinCode;
+      const nickname = this.playerNickname;
+
       if (!code || code.length !== 6) {
         uni.showToast({ title: '请输入6位邀请码', icon: 'none' });
         return;
       }
 
-      const userInfo = uni.getStorageSync('userInfo');
+      if (!nickname || nickname.trim() === '') {
+        uni.showToast({ title: '请输入您的昵称', icon: 'none' });
+        return;
+      }
 
-      socketService.send({
-        type: 'joinRoom',
-        code: code,
-        openid: userInfo.openid,
-        nickname: userInfo.nickname,
-        avatar: ''
+      localDataService.joinRoom({
+        inviteCode: code,
+        playerName: nickname
       });
     },
 
@@ -213,17 +184,6 @@ export default {
 .header {
   text-align: center;
   padding: 60rpx 0;
-}
-
-.connection-status {
-  background-color: #fff3cd;
-  padding: 20rpx;
-  text-align: center;
-}
-
-.status-text {
-  color: #856404;
-  font-size: 26rpx;
 }
 
 .title {

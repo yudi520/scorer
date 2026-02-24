@@ -23,17 +23,17 @@
 					<view class="player-info">
 						<text class="player-name">{{ item.playerName }}</text>
 						<text class="player-score"
-							>得分: {{ item.totalScore }}</text
+							>资金: ¥{{ item.totalFunds }}</text
 						>
 					</view>
 					<view class="player-amount">
 						<text
 							:class="[
 								'amount-text',
-								item.amount >= 0 ? 'positive' : 'negative',
+								item.netAmount >= 0 ? 'positive' : 'negative',
 							]"
 						>
-							{{ item.amount >= 0 ? '+' : '' }}{{ item.amount }}
+							{{ item.netAmount >= 0 ? '+' : '' }}{{ item.netAmount.toFixed(2) }}
 						</text>
 					</view>
 				</view>
@@ -44,15 +44,15 @@
 		</view>
 
 		<view class="settle-actions">
-			<button class="confirm-btn" @click="handleConfirmSettle">
-				确认结算
+			<button class="confirm-btn" @click="handleCalculateSettle">
+				计算结算
 			</button>
 		</view>
 	</view>
 </template>
 
 <script>
-import socketService from '@/utils/socket.js'
+import localDataService from '@/utils/localDataService.js'
 
 export default {
   data() {
@@ -61,31 +61,29 @@ export default {
       perPersonAmount: 0,
       settleList: [],
       currentRoom: null,
-      settleListHandler: null,
-      settleSuccessHandler: null
+      settlementCalculatedHandler: null
     }
   },
 
   onLoad() {
     this.loadSettleData();
-    this.setupSocketListeners();
+    this.setupListeners();
   },
 
   onUnload() {
-    if (this.settleListHandler) {
-      socketService.off('SETTLE_LIST', this.settleListHandler);
-    }
-    if (this.settleSuccessHandler) {
-      socketService.off('SETTLE_SUCCESS', this.settleSuccessHandler);
+    if (this.settlementCalculatedHandler) {
+      localDataService.off('settlementCalculated', this.settlementCalculatedHandler);
     }
   },
 
   methods: {
     loadSettleData() {
-      const room = uni.getStorageSync('currentRoom');
+      const room = localDataService.getCurrentRoom();
+      const storageRoom = uni.getStorageSync('currentRoom');
 
-      // Add validation that currentRoom exists in storage
-      if (!room || !room.id) {
+      this.currentRoom = room || storageRoom;
+
+      if (!this.currentRoom || !this.currentRoom.id) {
         uni.showToast({
           title: '房间信息无效',
           icon: 'none'
@@ -95,43 +93,30 @@ export default {
         }, 1500);
         return;
       }
-
-      this.currentRoom = room;
-
-      socketService.send({
-        type: 'GET_SETTLE_LIST',
-        data: {},
-      });
     },
 
-    setupSocketListeners() {
-      // Store listener callbacks for proper cleanup
-      this.settleListHandler = (message) => {
-        this.totalAmount = message.data.totalAmount || 0;
-        this.perPersonAmount = message.data.perPersonAmount || 0;
-        this.settleList = message.data.list || [];
-      };
-      socketService.on('SETTLE_LIST', this.settleListHandler);
+    setupListeners() {
+      this.settlementCalculatedHandler = (data) => {
+        this.totalAmount = data.totalTeaFee || 0;
+        this.perPersonAmount = data.teaFeePerPlayer || 0;
+        this.settleList = data.settlements || [];
 
-      this.settleSuccessHandler = (message) => {
         uni.showToast({
-          title: '结算成功',
+          title: '结算计算完成',
           icon: 'success',
         });
-        this.loadSettleData();
       };
-      socketService.on('SETTLE_SUCCESS', this.settleSuccessHandler);
+      localDataService.on('settlementCalculated', this.settlementCalculatedHandler);
     },
 
-    handleConfirmSettle() {
+    handleCalculateSettle() {
       uni.showModal({
-        title: '确认结算',
-        content: '确认要结算当前账单吗？',
+        title: '计算结算',
+        content: '确认要计算当前房间结算吗？',
         success: (res) => {
           if (res.confirm) {
-            socketService.send({
-              type: 'CONFIRM_SETTLE',
-              data: {},
+            localDataService.calculateSettlement({
+              roomId: this.currentRoom.id
             });
           }
         },

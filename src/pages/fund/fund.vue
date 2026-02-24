@@ -20,7 +20,7 @@
         >
           <view class="record-info">
             <text class="record-desc">{{ record.description }}</text>
-            <text class="record-time">{{ record.time }}</text>
+            <text class="record-time">{{ formatTime(record.timestamp) }}</text>
           </view>
           <text
             class="record-amount"
@@ -35,34 +35,41 @@
 </template>
 
 <script>
-import socketService from '@/utils/socket.js'
+import localDataService from '@/utils/localDataService.js'
 
 export default {
   data() {
     return {
       currentFund: 0,
       fundHistory: [],
-      currentRoom: null
+      currentRoom: null,
+      fundAddedHandler: null,
+      fundSubtractedHandler: null
     }
   },
 
   onLoad() {
     this.loadFundData();
-    this.setupSocketListeners();
+    this.setupListeners();
   },
 
   onUnload() {
-    if (this.fundUpdatedHandler) {
-      socketService.off('fundUpdated', this.fundUpdatedHandler);
+    if (this.fundAddedHandler) {
+      localDataService.off('fundAdded', this.fundAddedHandler);
+    }
+    if (this.fundSubtractedHandler) {
+      localDataService.off('fundSubtracted', this.fundSubtractedHandler);
     }
   },
 
   methods: {
     loadFundData() {
-      const room = uni.getStorageSync('currentRoom');
+      const room = localDataService.getCurrentRoom();
+      const storageRoom = uni.getStorageSync('currentRoom');
 
-      // Add validation that currentRoom exists in storage
-      if (!room || !room.id) {
+      this.currentRoom = room || storageRoom;
+
+      if (!this.currentRoom || !this.currentRoom.id) {
         uni.showToast({
           title: '房间信息无效',
           icon: 'none'
@@ -73,23 +80,38 @@ export default {
         return;
       }
 
-      this.currentRoom = room;
-
-      if (room.fund) {
-        this.currentFund = room.fund.current || 0;
-        this.fundHistory = room.fund.history || [];
-      }
+      this.calculateFund();
     },
 
-    setupSocketListeners() {
-      // Store listener callback for proper cleanup
-      this.fundUpdatedHandler = (data) => {
+    setupListeners() {
+      this.fundAddedHandler = (data) => {
         if (data.fund) {
-          this.currentFund = data.fund.current || 0;
-          this.fundHistory = data.fund.history || [];
+          this.fundHistory.push(data.fund);
+          this.calculateFund();
+          uni.showToast({ title: '资金已添加', icon: 'success' });
         }
       };
-      socketService.on('fundUpdated', this.fundUpdatedHandler);
+      localDataService.on('fundAdded', this.fundAddedHandler);
+
+      this.fundSubtractedHandler = (data) => {
+        if (data.fund) {
+          this.fundHistory.push(data.fund);
+          this.calculateFund();
+          uni.showToast({ title: '资金已减少', icon: 'success' });
+        }
+      };
+      localDataService.on('fundSubtracted', this.fundSubtractedHandler);
+    },
+
+    calculateFund() {
+      const total = this.fundHistory.reduce((sum, record) => sum + record.amount, 0);
+      this.currentFund = total;
+    },
+
+    formatTime(timestamp) {
+      if (!timestamp) return '';
+      const date = new Date(timestamp);
+      return `${date.getMonth() + 1}/${date.getDate()} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
     },
 
     showAddDialog() {
@@ -102,19 +124,17 @@ export default {
           if (res.confirm && res.content) {
             const amount = parseFloat(res.content);
 
-            // Add validation for parseFloat result (NaN check)
             if (isNaN(amount)) {
               uni.showToast({ title: '请输入有效金额', icon: 'none' });
               return;
             }
 
-            // Add validation for amount ranges
             if (amount <= 0) {
               uni.showToast({ title: '金额必须大于0', icon: 'none' });
               return;
             }
 
-            this.updateFund(amount);
+            this.addFund(amount);
           }
         }
       });
@@ -130,62 +150,48 @@ export default {
           if (res.confirm && res.content) {
             const amount = parseFloat(res.content);
 
-            // Add validation for parseFloat result (NaN check)
             if (isNaN(amount)) {
               uni.showToast({ title: '请输入有效金额', icon: 'none' });
               return;
             }
 
-            // Add validation for amount ranges
             if (amount <= 0) {
               uni.showToast({ title: '金额必须大于0', icon: 'none' });
               return;
             }
 
-            this.updateFund(-amount);
+            this.subtractFund(amount);
           }
         }
       });
     },
 
-    updateFund(amount) {
-      // Add proper validation for parseFloat results (NaN check)
+    addFund(amount) {
       if (isNaN(amount) || amount === 0) {
         uni.showToast({ title: '请输入有效金额', icon: 'none' });
         return;
       }
 
-      // Add validation for amount ranges
-      const newFund = this.currentFund + amount;
-      if (newFund < 0) {
-        uni.showToast({ title: '资金不足', icon: 'none' });
+      localDataService.addFund({
+        roomId: this.currentRoom.id,
+        playerId: this.currentRoom.players[0]?.id || 'player-1',
+        amount: amount,
+        description: '资金增加'
+      });
+    },
+
+    subtractFund(amount) {
+      if (isNaN(amount) || amount === 0) {
+        uni.showToast({ title: '请输入有效金额', icon: 'none' });
         return;
       }
 
-      // Update local state
-      this.currentFund = newFund;
-
-      // Add record
-      const record = {
-        id: Date.now(),
-        description: amount > 0 ? '资金增加' : '资金减少',
+      localDataService.subtractFund({
+        roomId: this.currentRoom.id,
+        playerId: this.currentRoom.players[0]?.id || 'player-1',
         amount: amount,
-        time: new Date().toLocaleString()
-      };
-      this.fundHistory = [record, ...this.fundHistory];
-
-      // Send update via socket for real-time sync
-      if (this.currentRoom && this.currentRoom.id) {
-        socketService.send({
-          type: 'updateFund',
-          roomId: this.currentRoom.id,
-          amount: amount,
-          currentFund: newFund,
-          record: record
-        });
-      }
-
-      uni.showToast({ title: '操作成功', icon: 'success' });
+        description: '资金减少'
+      });
     }
   }
 }
