@@ -1,80 +1,69 @@
-# 计分器 - 独立 Android 应用
+# 计分器 - 多设备实时同步
 
-基于 uni-app 开发的计分器应用，支持独立运行，无需服务器。
+基于 uni-app 开发的计分器应用，支持房主用 APP，其他人用浏览器实时同步。
 
 ## 功能特性
 
-- **离线模式**: 无需网络连接，完全本地运行
-- 创建/加入房间
-- 资金管理
-- 茶水费用记录
-- 结算功能
-- 数据存储在内存中，应用关闭后自动清空
+- **多设备同步**: 房主用 APP，其他人用浏览器直接访问
+- **共享资金池**: 所有人共同操作一个资金池，可以存取任意金额
+- **实时更新**: 所有操作实时同步到所有设备
+- **二维码分享**: 一键生成二维码，其他人扫码即玩
+- **离线兼容**: 支持单机离线使用
 
-## 运行模式
+## 使用场景
 
-### 当前模式：离线优先
-- 应用启动即可使用，无需任何服务器
+### 场景 1：房主用 APP，其他人用浏览器（推荐）
+
+1. **房主操作**
+   - 打开 APP，进入"服务器设置"
+   - 服务器自动启动，显示二维码
+   - 分享二维码或网址给其他人
+
+2. **其他人操作**
+   - 用浏览器扫描二维码
+   - 或手动输入网址（如 http://192.168.1.100:8080）
+   - 在网页上输入昵称即可加入
+
+### 场景 2：所有人用 APP
+
+- 所有人下载 APP
+- 房主创建房间后分享邀请码
+- 其他人输入邀请码加入
+
+### 场景 3：离线单机使用
+
+- 应用支持完全离线运行
 - 所有数据存储在本地内存中
-- 适合单机使用或临时记录
 
-### 未来扩展（可选）
-- 混合模式：离线优先，有网络时同步到云端
-- WebSocket 模式：多设备实时同步
-- 局域网模式：同网络设备直接通信
+## 开发调试
 
-## 快速开始
-
-### 安装依赖
+### 启动开发环境
 
 ```bash
-npm install
-```
-
-### H5 开发
-
-```bash
+# 终端 1: 启动 H5 开发服务器
 npm run dev:h5
+
+# 终端 2: 启动嵌入式服务器（模拟）
+npm run server
+
+# 或同时启动两者
+npm run dev:all
 ```
 
-访问 http://localhost:3000 查看应用
+访问 http://localhost:8080 查看应用
 
-### 构建 H5
+### 构建 APK
 
 ```bash
+# 1. 构建 H5
 npm run build:h5
-```
 
-## Android APK 构建
-
-### 前置要求
-
-- Node.js
-- Android SDK
-- Gradle
-- Cordova CLI
-
-安装 Cordova:
-```bash
-npm install -g cordova
-```
-
-### 构建步骤
-
-```bash
-# 1. 构建 H5 并复制到 Cordova
-npm run build:h5
+# 2. 复制到 Cordova
 npm run copy:cordova
 
-# 2. 初始化 Cordova Android 平台（首次）
-cd platforms/android
-cordova platform add android
-
 # 3. 构建 APK
+cd platforms/android
 cordova build android
-
-# 或使用一键构建脚本（需要先初始化 Cordova）
-npm run build:apk
 ```
 
 ### APK 输出位置
@@ -83,29 +72,68 @@ npm run build:apk
 platforms/android/app/build/outputs/apk/
 ```
 
+## 技术架构
+
+- **前端**: uni-app + Vue 3
+- **后端**: Node.js + WebSocket + HTTP（嵌入在 APK 中）
+- **打包**: Cordova Android
+- **通信**: WebSocket 实时双向通信
+
+## 数据结构
+
+### 共享资金池
+
+```javascript
+Room {
+  id, name, inviteCode,
+  poolAmount: 0,        // 资金池总额（可以为负）
+  operations: [],       // 所有存取操作记录
+  teaRecords: [],       // 茶水费记录（独立）
+  players: []
+}
+
+Operation {
+  playerId, playerName,
+  amount,               // 正数=存入，负数=取出
+  description,
+  timestamp
+}
+```
+
+## 局域网使用说明
+
+1. 确保所有设备在同一 WiFi 网络
+2. 房主打开 APP，服务器自动启动
+3. 防火墙可能需要允许 8080 端口
+4. 如果无法连接，检查房主设备的 IP 地址
+
 ## 项目结构
 
 ```
 src/
 ├── pages/           # 页面
 │   ├── index/       # 首页
+│   ├── server/      # 服务器设置页面
 │   ├── room/        # 房间相关页面
 │   ├── fund/        # 资金管理
 │   ├── tea/         # 茶水费用
 │   └── settle/      # 结算
 ├── utils/           # 工具类
-│   ├── localDataService.js  # 本地数据服务（离线模式）
-│   └── socketService.js     # WebSocket 服务（在线模式，未使用）
-├── static/          # 静态资源
-├── App.vue          # 根组件
-├── main.js          # 入口文件
-├── manifest.json    # uni-app 配置
-└── pages.json       # 页面配置
+│   ├── localDataService.js  # 本地数据服务
+│   └── socketService.js     # WebSocket 服务
+└── ...
+
+server/
+└── embedded-server.js  # 嵌入式 Node.js 服务器
 
 platforms/
 └── android/         # Cordova Android 项目
     ├── config.xml   # Cordova 配置
     ├── www/         # H5 构建输出目录
+    │   └── nodejs-project/  # Node.js 项目
+    │       ├── main.js      # 服务器启动入口
+    │       ├── embedded-server.js
+    │       └── package.json
     └── package.json # Cordova 依赖
 
 scripts/
@@ -113,50 +141,12 @@ scripts/
 └── build-apk.sh          # APK 构建脚本
 ```
 
-## 技术栈
-
-- uni-app
-- Vue.js 3
-- Vite
-- Cordova
-- 本地数据服务（内存存储）
-
-## 数据服务说明
-
-### localDataService
-
-应用使用 `localDataService` 进行本地数据管理：
-
-```javascript
-import localDataService from '@/utils/localDataService.js';
-
-// 创建房间
-localDataService.createRoom({ name: '我的房间', playerName: '张三' });
-
-// 加入房间
-localDataService.joinRoom({ inviteCode: 'ABC123', playerName: '李四' });
-
-// 添加资金
-localDataService.addFund({ roomId: 'xxx', playerId: 'xxx', amount: 100, description: '买分' });
-
-// 添加茶水费
-localDataService.addTeaFee({ roomId: 'xxx', amount: 50, description: '奶茶' });
-
-// 计算结算
-localDataService.calculateSettlement({ roomId: 'xxx' });
-```
-
-### 数据特性
-
-- **内存存储**: 所有数据存储在内存中，应用关闭后清空
-- **事件驱动**: 使用事件监听器模式，响应数据变化
-- **即时响应**: 所有操作都是同步的，无需等待网络
-- **测试数据**: 启动时自动创建测试房间（邀请码：TEST01）
-
 ## 可用脚本
 
 ### 开发
 - `npm run dev:h5` - 启动 H5 开发服务器
+- `npm run server` - 启动嵌入式服务器
+- `npm run dev:all` - 同时启动 H5 和服务器
 - `npm run dev:mp-weixin` - 启动微信小程序开发
 
 ### 构建
@@ -164,31 +154,6 @@ localDataService.calculateSettlement({ roomId: 'xxx' });
 - `npm run build:mp-weixin` - 构建微信小程序
 - `npm run copy:cordova` - 复制 H5 构建到 Cordova
 - `npm run build:apk` - 一键构建 Android APK
-
-## 配置说明
-
-### 应用配置
-
-编辑 `src/manifest.json` 来修改:
-- 应用名称
-- 版本号
-- 图标
-- 启动页
-
-### Cordova 配置
-
-编辑 `platforms/android/config.xml` 来修改:
-- 应用 ID (package id)
-- 版本号
-- 权限
-- 平台特定设置
-
-### 本地数据配置
-
-编辑 `src/utils/localDataService.js` 来修改:
-- 测试数据
-- 邀请码生成规则
-- 默认房间设置
 
 ## 故障排除
 
@@ -202,54 +167,61 @@ npm install
 1. 确保 Android SDK 已正确安装
 2. 设置 ANDROID_HOME 环境变量
 3. 检查 Gradle 是否正确配置
+4. 安装 nodejs-mobile-cordova 插件
 
-### APK 安装失败
-- 检查 Android 版本兼容性 (最低 API 21)
-- 允许安装未知来源应用
+### 局域网无法连接
+1. 确保所有设备在同一 WiFi 网络
+2. 检查防火墙是否允许 8080 端口
+3. 确认房主设备的 IP 地址正确
+4. 尝试在浏览器中手动输入服务器地址
 
-### 应用无响应
-- 检查浏览器控制台是否有错误
-- 清除应用数据后重试
-- 重启应用
+## 依赖说明
+
+### Cordova 插件
+
+- `nodejs-mobile-cordova` - 在 Android 中运行 Node.js
+- `cordova-plugin-whitelist` - 网络访问白名单
+- `cordova-plugin-statusbar` - 状态栏配置
+
+### Node.js 模块（嵌入在 APK 中）
+
+- `ws` - WebSocket 服务器
+- `qrcode` - 二维码生成
 
 ## 使用说明
 
-### 创建房间
-1. 打开应用
-2. 点击"创建房间"
-3. 输入房间名称和你的昵称
-4. 点击确定，系统会生成邀请码
+### 房主创建服务器
 
-### 加入房间
-1. 在首页点击"加入房间"
-2. 输入6位邀请码
-3. 输入你的昵称
-4. 点击确定加入
+1. 打开 APP
+2. 点击"服务器设置"按钮
+3. 服务器自动启动
+4. 分享二维码或网址给朋友
 
-### 管理资金
+### 其他人加入
+
+1. 用浏览器扫描二维码
+2. 或手动输入网址
+3. 输入昵称即可加入
+
+### 管理资金池
+
 1. 进入房间后，点击"资金"标签
-2. 点击"增加资金"或"减少资金"
+2. 点击"存入资金"或"取出资金"
 3. 输入金额和描述
-4. 查看资金记录
+4. 所有设备实时更新
 
 ### 添加茶水费
+
 1. 进入房间后，点击"茶水"标签
 2. 点击"添加茶水费"
 3. 输入金额和描述
 4. 查看茶水费记录
 
 ### 结算
+
 1. 进入房间后，点击"结算"标签
 2. 点击"计算结算"
 3. 查看每个人的应支付金额
-
-## 未来计划
-
-- [ ] 添加数据持久化（本地存储）
-- [ ] 添加云端同步功能
-- [ ] 支持多设备实时同步
-- [ ] 添加更多统计功能
-- [ ] 支持自定义玩家头像
 
 ## 许可证
 

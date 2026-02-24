@@ -1,4 +1,4 @@
-const SERVER_URL = 'ws://localhost:8080';
+const DEFAULT_SERVER_URL = 'ws://localhost:8080';
 
 class SocketService {
   constructor() {
@@ -12,9 +12,38 @@ class SocketService {
     this.maxPendingMessages = 100;
     this.isConnecting = false;
     this.isFlushingPending = false; // N1: Flag to prevent re-entrancy in flushPendingMessages
+
+    // 自动检测服务器地址
+    this.serverUrl = this.autoDetectServerUrl();
   }
 
-  connect() {
+  /**
+   * 自动检测服务器地址
+   * 在 H5 模式下，使用当前页面的 host
+   */
+  autoDetectServerUrl() {
+    // #ifdef H5
+    if (typeof window !== 'undefined' && window.location) {
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const host = window.location.host;
+      return `${protocol}//${host}`;
+    }
+    // #endif
+
+    return DEFAULT_SERVER_URL;
+  }
+
+  /**
+   * 设置服务器地址
+   */
+  setServerUrl(url) {
+    this.serverUrl = url;
+    console.log('服务器地址已设置:', url);
+  }
+
+  connect(customUrl) {
+    const serverUrl = customUrl || this.serverUrl;
+
     // I2: Check if already connected or connecting
     if (this.isConnected) {
       return Promise.resolve();
@@ -37,7 +66,7 @@ class SocketService {
       uni.offSocketClose();
 
       uni.connectSocket({
-        url: SERVER_URL,
+        url: serverUrl,
         method: 'GET'
       });
 
@@ -54,7 +83,7 @@ class SocketService {
         if (!settled) {
           settled = true;
           clearTimeout(timeoutId);
-          console.log('WebSocket connected');
+          console.log('WebSocket connected to:', serverUrl);
           this.isConnected = true;
           this.isConnecting = false;
           this.reconnectCount = 0;

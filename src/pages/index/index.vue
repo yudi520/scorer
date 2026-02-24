@@ -27,6 +27,16 @@
         </button>
       </view>
 
+      <!-- 服务器配置按钮（仅 APP 内显示） -->
+      <!-- #ifdef APP-PLUS -->
+      <view class="server-config">
+        <button class="server-btn" @tap="goToServer">
+          <text class="server-icon">🖥️</text>
+          <text class="server-text">服务器设置</text>
+        </button>
+      </view>
+      <!-- #endif -->
+
       <!-- 房间列表 -->
       <view class="rooms-section" v-if="recentRooms.length > 0">
         <view class="section-header">
@@ -45,6 +55,9 @@
               <view class="room-header">
                 <view class="room-icon">🏠</view>
                 <view class="room-badge">#{{ index + 1 }}</view>
+                <view class="room-delete" @tap.stop="deleteRoom" :data-room="item">
+                  <text>✕</text>
+                </view>
               </view>
               <text class="room-name">{{ item.name }}</text>
               <view class="room-footer">
@@ -157,6 +170,9 @@
 
 <script>
 import localDataService from '@/utils/localDataService.js'
+// #ifdef H5
+import socketService from '@/utils/socket.js'
+// #endif
 
 export default {
   data() {
@@ -171,6 +187,7 @@ export default {
 
   onLoad() {
     this.setupListeners();
+    this.checkServerConnection();
   },
 
   onShow() {
@@ -223,6 +240,46 @@ export default {
           });
         }
       });
+
+      // #ifdef H5
+      // H5 模式下监听 WebSocket 消息
+      socketService.on('roomJoined', (data) => {
+        console.log('收到 WebSocket roomJoined 事件:', data);
+        this.isJoining = false;
+        uni.hideLoading();
+
+        if (data && data.room) {
+          uni.setStorageSync('currentRoom', data.room);
+          this.saveRecentRoom(data.room);
+          uni.navigateTo({ url: '/pages/room/room' });
+        } else {
+          uni.showToast({ title: '加入失败，请重试', icon: 'none' });
+        }
+      });
+
+      socketService.on('error', (data) => {
+        console.log('收到 WebSocket error 事件:', data);
+        this.isJoining = false;
+        uni.hideLoading();
+
+        if (data && data.message) {
+          uni.showToast({
+            title: data.message,
+            icon: 'none',
+            duration: 2500
+          });
+        }
+      });
+      // #endif
+    },
+
+    checkServerConnection() {
+      // #ifdef H5
+      // H5 模式下，尝试连接到服务器
+      socketService.connect().catch(err => {
+        console.log('无法连接到服务器，使用本地模式:', err);
+      });
+      // #endif
     },
 
     loadRecentRooms() {
@@ -246,7 +303,9 @@ export default {
         // 添加到开头
         recentRooms.unshift(room);
 
-        // 不限制数量，保存所有房间
+        // 只保留最近 5 个房间
+        recentRooms = recentRooms.slice(0, 5);
+
         uni.setStorageSync('recentRooms', recentRooms);
         this.recentRooms = recentRooms;
 
@@ -320,11 +379,47 @@ export default {
 
       console.log('尝试加入房间:', { inviteCode: code, playerName: nickname });
 
-      // 调用本地服务加入房间
+      // #ifdef H5
+      // H5 模式：通过 WebSocket 连接服务器
+      if (socketService.isConnected) {
+        // 已连接，直接发送消息
+        socketService.send({
+          type: 'joinRoom',
+          data: {
+            inviteCode: code,
+            playerName: nickname
+          }
+        });
+      } else {
+        // 未连接，先连接再发送
+        socketService.connect().then(() => {
+          socketService.send({
+            type: 'joinRoom',
+            data: {
+              inviteCode: code,
+              playerName: nickname
+            }
+          });
+        }).catch(err => {
+          console.error('连接服务器失败:', err);
+          this.isJoining = false;
+          uni.hideLoading();
+          uni.showToast({
+            title: '无法连接到服务器',
+            icon: 'none',
+            duration: 2000
+          });
+        });
+      }
+      // #endif
+
+      // #ifndef H5
+      // 非 H5 模式（APP/小程序）：使用本地服务
       localDataService.joinRoom({
         inviteCode: code,
         playerName: nickname
       });
+      // #endif
     },
 
     joinRoomById(e) {
@@ -333,6 +428,38 @@ export default {
 
       uni.setStorageSync('currentRoom', room);
       uni.navigateTo({ url: '/pages/room/room' });
+    },
+
+    deleteRoom(e) {
+      const room = e.currentTarget.dataset.room;
+      console.log('删除房间:', room);
+
+      uni.showModal({
+        title: '确认删除',
+        content: `确定要删除房间 "${room.name}" 吗？`,
+        success: (res) => {
+          if (res.confirm) {
+            // 从最近列表中删除
+            let recentRooms = uni.getStorageSync('recentRooms') || [];
+            recentRooms = recentRooms.filter(r => r.inviteCode !== room.inviteCode);
+            uni.setStorageSync('recentRooms', recentRooms);
+            this.recentRooms = recentRooms;
+
+            // 从本地服务中删除（如果是本地房间）
+            // #ifndef H5
+            if (room.id && localDataService.getRoom(room.id)) {
+              localDataService.rooms.delete(room.id);
+            }
+            // #endif
+
+            uni.showToast({ title: '已删除', icon: 'success' });
+          }
+        }
+      });
+    },
+
+    goToServer() {
+      uni.navigateTo({ url: '/pages/server/server' });
     }
   }
 };
@@ -387,7 +514,34 @@ export default {
 .quick-actions {
   display: flex;
   gap: 20rpx;
-  margin-bottom: 40rpx;
+  margin-bottom: 20rpx;
+}
+
+/* 服务器配置 */
+.server-config {
+  margin-bottom: 30rpx;
+}
+
+.server-btn {
+  width: 100%;
+  background: rgba(255, 255, 255, 0.2);
+  border-radius: 20rpx;
+  padding: 20rpx;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 15rpx;
+  border: 2rpx solid rgba(255, 255, 255, 0.3);
+}
+
+.server-icon {
+  font-size: 32rpx;
+}
+
+.server-text {
+  font-size: 26rpx;
+  color: #fff;
+  font-weight: 500;
 }
 
 .action-btn {
@@ -509,6 +663,19 @@ export default {
   border-radius: 20rpx;
   font-size: 20rpx;
   color: #999;
+}
+
+.room-delete {
+  width: 40rpx;
+  height: 40rpx;
+  border-radius: 50%;
+  background: #ff4d4f;
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 24rpx;
+  margin-left: auto;
 }
 
 .room-name {

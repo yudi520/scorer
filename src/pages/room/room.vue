@@ -71,36 +71,36 @@
         <view v-if="currentTab === 'fund'" class="page-content">
           <view class="amount-card fund-card">
             <text class="amount-icon">💰</text>
-            <text class="amount-value">{{ totalFund.toFixed(2) }}</text>
-            <text class="amount-label">当前资金（元）</text>
-            <view class="amount-change" :class="fundChange >= 0 ? 'positive' : 'negative'">
-              <text>{{ fundChange >= 0 ? '+' : '' }}{{ fundChange.toFixed(2) }}</text>
+            <text class="amount-value">{{ poolAmount.toFixed(2) }}</text>
+            <text class="amount-label">资金池总额（元）</text>
+            <view class="amount-change" :class="poolAmount >= 0 ? 'positive' : 'negative'">
+              <text>{{ poolAmount >= 0 ? '+' : '' }}{{ poolAmount.toFixed(2) }}</text>
             </view>
           </view>
 
           <view class="action-row">
             <button class="action-btn btn-add" @tap="showAddFund">
               <text class="btn-icon">➕</text>
-              <text>增加资金</text>
+              <text>存入资金</text>
             </button>
             <button class="action-btn btn-subtract" @tap="showSubtractFund">
               <text class="btn-icon">➖</text>
-              <text>减少资金</text>
+              <text>取出资金</text>
             </button>
           </view>
 
-          <view class="records-section" v-if="fundRecords.length > 0">
-            <text class="records-title">资金记录</text>
+          <view class="records-section" v-if="operations.length > 0">
+            <text class="records-title">资金操作记录</text>
             <view class="records-list">
-              <view class="record-item" v-for="(record, index) in fundRecords" :key="index">
+              <view class="record-item" v-for="(op, index) in operations" :key="op.id">
                 <view class="record-main">
-                  <text class="record-desc">{{ record.description || '无备注' }}</text>
-                  <text class="record-time">{{ formatTime(record.timestamp) }}</text>
+                  <text class="record-desc">{{ op.description || '无备注' }}</text>
+                  <text class="record-time">{{ formatTime(op.timestamp) }}</text>
                 </view>
                 <view class="record-side">
-                  <text class="record-player">{{ record.playerName || '未知' }}</text>
-                  <text class="record-amount" :class="record.amount >= 0 ? 'positive' : 'negative'">
-                    {{ record.amount >= 0 ? '+' : '' }}{{ record.amount }}
+                  <text class="record-player">{{ op.playerName || '未知' }}</text>
+                  <text class="record-amount" :class="op.amount >= 0 ? 'positive' : 'negative'">
+                    {{ op.amount >= 0 ? '+' : '' }}{{ op.amount.toFixed(2) }}
                   </text>
                 </view>
               </view>
@@ -109,8 +109,8 @@
 
           <view class="empty-box" v-else>
             <text class="empty-icon">💰</text>
-            <text class="empty-text">还没有资金记录</text>
-            <text class="empty-hint">点击上方按钮添加资金</text>
+            <text class="empty-text">还没有资金操作</text>
+            <text class="empty-hint">点击上方按钮存入资金</text>
           </view>
         </view>
 
@@ -310,6 +310,9 @@
 
 <script>
 import localDataService from '@/utils/localDataService.js'
+// #ifdef H5
+import socketService from '@/utils/socket.js'
+// #endif
 
 export default {
   data() {
@@ -324,6 +327,9 @@ export default {
       totalExpense: 0,
       perPerson: 0,
       fundChange: 0,
+      poolAmount: 0,
+      operations: [],
+      isWebSocketConnected: false,
 
       // 弹窗状态
       showFundModal: false,
@@ -336,7 +342,8 @@ export default {
       teaAmount: '',
       teaDescription: '',
       newPlayerName: '',
-      isAddingFund: true
+      isAddingFund: true,
+      playerName: ''
     }
   },
 
@@ -381,15 +388,22 @@ export default {
       }
 
       // 加载记录
+      // 获取当前玩家名称
+      this.playerName = this.room.players && this.room.players[0] ? this.room.players[0].name : '玩家';
+
       this.loadRecords();
     },
 
     loadRecords() {
       const room = this.room;
 
-      // 加载资金记录
+      // 加载共享资金池数据
+      this.poolAmount = room.poolAmount || 0;
+      this.operations = (room.operations || []).slice().reverse();
+      this.totalFund = this.poolAmount;
+
+      // 加载资金记录（兼容旧数据）
       this.fundRecords = (room.fundRecords || []).slice().reverse();
-      this.totalFund = this.fundRecords.reduce((sum, r) => sum + r.amount, 0);
       this.fundChange = this.totalFund;
 
       // 加载茶水记录
@@ -405,12 +419,12 @@ export default {
     setupListeners() {
       localDataService.on('fundAdded', (data) => {
         uni.showToast({ title: '已添加', icon: 'success' });
-        this.loadRoomData();
+        this.handleFundAdded(data);
       });
 
       localDataService.on('fundSubtracted', (data) => {
         uni.showToast({ title: '已扣除', icon: 'success' });
-        this.loadRoomData();
+        this.handleFundSubtracted(data);
       });
 
       localDataService.on('teaFeeAdded', (data) => {
@@ -420,7 +434,7 @@ export default {
 
       localDataService.on('settlementCalculated', (data) => {
         console.log('结算结果:', data);
-        this.settlementResult = (data.settlement || []).map(s => ({
+        this.settlementResult = (data.settlements || data.settlement || []).map(s => ({
           playerName: s.playerName,
           netAmount: s.netAmount
         }));
@@ -432,6 +446,39 @@ export default {
         uni.showToast({ title: '玩家已添加', icon: 'success' });
         this.loadRoomData();
       });
+
+      // #ifdef H5
+      // H5 模式：监听 WebSocket 事件
+      socketService.on('fundAdded', (data) => {
+        uni.showToast({ title: '已添加', icon: 'success' });
+        this.handleFundAdded(data);
+      });
+
+      socketService.on('fundSubtracted', (data) => {
+        uni.showToast({ title: '已扣除', icon: 'success' });
+        this.handleFundSubtracted(data);
+      });
+
+      socketService.on('teaFeeAdded', (data) => {
+        uni.showToast({ title: '已添加', icon: 'success' });
+        this.loadRoomData();
+      });
+
+      socketService.on('settlementCalculated', (data) => {
+        console.log('结算结果:', data);
+        this.settlementResult = (data.settlements || []).map(s => ({
+          playerName: s.playerName,
+          netAmount: s.netAmount
+        }));
+        this.loadRecords();
+        uni.showToast({ title: '结算完成', icon: 'success' });
+      });
+
+      socketService.on('playerAdded', (data) => {
+        uni.showToast({ title: '玩家已添加', icon: 'success' });
+        this.loadRoomData();
+      });
+      // #endif
     },
 
     switchTab(e) {
@@ -491,25 +538,48 @@ export default {
         return;
       }
 
-      const description = this.fundDescription.trim() || (this.isAddingFund ? '资金增加' : '资金减少');
+      const description = this.fundDescription.trim() || (this.isAddingFund ? '存入资金' : '取出资金');
 
+      const message = {
+        roomId: this.room.id,
+        playerName: this.playerName,
+        amount: amount,
+        description: description
+      };
+
+      // #ifdef H5
+      // H5 模式：通过 WebSocket 发送
+      const messageType = this.isAddingFund ? 'addFund' : 'subtractFund';
+      socketService.send({
+        type: messageType,
+        data: message
+      });
+      // #endif
+
+      // #ifndef H5
+      // 非 H5 模式：使用本地服务
       if (this.isAddingFund) {
-        localDataService.addFund({
-          roomId: this.room.id,
-          playerName: this.room.players[0].name,
-          amount: amount,
-          description: description
-        });
+        localDataService.addFund(message);
       } else {
-        localDataService.subtractFund({
-          roomId: this.room.id,
-          playerName: this.room.players[0].name,
-          amount: amount,
-          description: description
-        });
+        localDataService.subtractFund(message);
       }
+      // #endif
 
       this.hideFundModal();
+    },
+
+    // 处理资金添加事件
+    handleFundAdded(data) {
+      this.poolAmount = data.poolAmount;
+      this.totalFund = this.poolAmount;
+      this.operations.unshift(data.operation);
+    },
+
+    // 处理资金扣除事件
+    handleFundSubtracted(data) {
+      this.poolAmount = data.poolAmount;
+      this.totalFund = this.poolAmount;
+      this.operations.unshift(data.operation);
     },
 
     // 茶水相关
@@ -535,21 +605,47 @@ export default {
 
       const description = this.teaDescription.trim() || '茶水费';
 
-      localDataService.addTeaFee({
+      const message = {
         roomId: this.room.id,
-        playerName: this.room.players[0].name,
+        playerName: this.playerName,
         amount: amount,
         description: description
+      };
+
+      // #ifdef H5
+      // H5 模式：通过 WebSocket 发送
+      socketService.send({
+        type: 'addTeaFee',
+        data: message
       });
+      // #endif
+
+      // #ifndef H5
+      // 非 H5 模式：使用本地服务
+      localDataService.addTeaFee(message);
+      // #endif
 
       this.hideTeaModal();
     },
 
     // 结算相关
     calculateSettlement() {
-      localDataService.calculateSettlement({
+      const message = {
         roomId: this.room.id
+      };
+
+      // #ifdef H5
+      // H5 模式：通过 WebSocket 发送
+      socketService.send({
+        type: 'calculateSettlement',
+        data: message
       });
+      // #endif
+
+      // #ifndef H5
+      // 非 H5 模式：使用本地服务
+      localDataService.calculateSettlement(message);
+      // #endif
     },
 
     // 玩家相关

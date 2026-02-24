@@ -9,6 +9,14 @@
       }
     },
     {
+      "path": "pages/server/server",
+      "style": {
+        "navigationBarTitleText": "服务器",
+        "navigationBarBackgroundColor": "#667eea",
+        "navigationBarTextStyle": "white"
+      }
+    },
+    {
       "path": "pages/room/create/create",
       "style": {
         "navigationBarTitleText": "创建房间",

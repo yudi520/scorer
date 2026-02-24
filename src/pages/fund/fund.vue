@@ -1,32 +1,32 @@
 <template>
   <view class="container">
     <view class="fund-info">
-      <text class="label">当前资金</text>
-      <text class="amount">¥{{ currentFund }}</text>
+      <text class="label">资金池总额</text>
+      <text class="amount">¥{{ poolAmount.toFixed(2) }}</text>
     </view>
 
     <view class="action-buttons">
-      <button class="btn-add" @tap="showAddDialog">增加资金</button>
-      <button class="btn-subtract" @tap="showSubtractDialog">减少资金</button>
+      <button class="btn-add" @tap="showAddDialog">存入资金</button>
+      <button class="btn-subtract" @tap="showSubtractDialog">取出资金</button>
     </view>
 
     <view class="history-section">
-      <text class="section-title">资金记录</text>
+      <text class="section-title">操作记录</text>
       <view class="history-list">
         <view
           class="history-item"
-          v-for="record in fundHistory"
-          :key="record.id"
+          v-for="op in operations"
+          :key="op.id"
         >
           <view class="record-info">
-            <text class="record-desc">{{ record.description }}</text>
-            <text class="record-time">{{ formatTime(record.timestamp) }}</text>
+            <text class="record-desc">{{ op.description || '无备注' }}</text>
+            <text class="record-time">{{ formatTime(op.timestamp) }}</text>
           </view>
           <text
             class="record-amount"
-            :class="{ positive: record.amount > 0, negative: record.amount < 0 }"
+            :class="{ positive: op.amount > 0, negative: op.amount < 0 }"
           >
-            {{ record.amount > 0 ? '+' : '' }}{{ record.amount }}
+            {{ op.amount > 0 ? '+' : '' }}{{ op.amount.toFixed(2) }}
           </text>
         </view>
       </view>
@@ -40,9 +40,10 @@ import localDataService from '@/utils/localDataService.js'
 export default {
   data() {
     return {
-      currentFund: 0,
-      fundHistory: [],
+      poolAmount: 0,
+      operations: [],
       currentRoom: null,
+      playerName: '',
       fundAddedHandler: null,
       fundSubtractedHandler: null
     }
@@ -80,32 +81,34 @@ export default {
         return;
       }
 
-      this.calculateFund();
+      // 获取玩家名称
+      this.playerName = this.currentRoom.players && this.currentRoom.players[0]
+        ? this.currentRoom.players[0].name
+        : '玩家';
+
+      // 加载共享资金池数据
+      this.poolAmount = this.currentRoom.poolAmount || 0;
+      this.operations = (this.currentRoom.operations || []).slice().reverse();
     },
 
     setupListeners() {
       this.fundAddedHandler = (data) => {
-        if (data.fund) {
-          this.fundHistory.push(data.fund);
-          this.calculateFund();
-          uni.showToast({ title: '资金已添加', icon: 'success' });
+        if (data.poolAmount !== undefined) {
+          this.poolAmount = data.poolAmount;
+          this.operations.unshift(data.operation);
+          uni.showToast({ title: '已存入资金池', icon: 'success' });
         }
       };
       localDataService.on('fundAdded', this.fundAddedHandler);
 
       this.fundSubtractedHandler = (data) => {
-        if (data.fund) {
-          this.fundHistory.push(data.fund);
-          this.calculateFund();
-          uni.showToast({ title: '资金已减少', icon: 'success' });
+        if (data.poolAmount !== undefined) {
+          this.poolAmount = data.poolAmount;
+          this.operations.unshift(data.operation);
+          uni.showToast({ title: '已从资金池取出', icon: 'success' });
         }
       };
       localDataService.on('fundSubtracted', this.fundSubtractedHandler);
-    },
-
-    calculateFund() {
-      const total = this.fundHistory.reduce((sum, record) => sum + record.amount, 0);
-      this.currentFund = total;
     },
 
     formatTime(timestamp) {
@@ -116,8 +119,8 @@ export default {
 
     showAddDialog() {
       uni.showModal({
-        title: '增加资金',
-        content: '请输入增加金额',
+        title: '存入资金',
+        content: '请输入存入金额',
         editable: true,
         placeholderText: '请输入金额',
         success: (res) => {
@@ -142,8 +145,8 @@ export default {
 
     showSubtractDialog() {
       uni.showModal({
-        title: '减少资金',
-        content: '请输入减少金额',
+        title: '取出资金',
+        content: '请输入取出金额',
         editable: true,
         placeholderText: '请输入金额',
         success: (res) => {
@@ -174,9 +177,9 @@ export default {
 
       localDataService.addFund({
         roomId: this.currentRoom.id,
-        playerId: this.currentRoom.players[0]?.id || 'player-1',
+        playerName: this.playerName,
         amount: amount,
-        description: '资金增加'
+        description: '存入资金'
       });
     },
 
@@ -188,9 +191,9 @@ export default {
 
       localDataService.subtractFund({
         roomId: this.currentRoom.id,
-        playerId: this.currentRoom.players[0]?.id || 'player-1',
+        playerName: this.playerName,
         amount: amount,
-        description: '资金减少'
+        description: '取出资金'
       });
     }
   }

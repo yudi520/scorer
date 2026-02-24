@@ -284,10 +284,18 @@ class LocalDataService {
     if (!room.fundRecords) room.fundRecords = [];
     room.fundRecords.push(fund);
 
+    // 初始化并更新共享资金池
+    if (!room.poolAmount) room.poolAmount = 0;
+    if (!room.operations) room.operations = [];
+    room.poolAmount += fund.amount;
+    room.operations.push(fund);
+
     // 触发 fundAdded 事件
     this.emit('fundAdded', {
       roomId: room.id,
-      fund: fund
+      operation: fund,
+      poolAmount: room.poolAmount,
+      fund: fund  // 兼容旧代码
     });
 
     console.log(`资金已添加: ${amount}元 (${description || '无描述'})`);
@@ -328,10 +336,18 @@ class LocalDataService {
     if (!room.fundRecords) room.fundRecords = [];
     room.fundRecords.push(fund);
 
+    // 初始化并更新共享资金池
+    if (!room.poolAmount) room.poolAmount = 0;
+    if (!room.operations) room.operations = [];
+    room.poolAmount += fund.amount;  // fund.amount 是负数
+    room.operations.push(fund);
+
     // 触发 fundSubtracted 事件
     this.emit('fundSubtracted', {
       roomId: room.id,
-      fund: fund
+      operation: fund,
+      poolAmount: room.poolAmount,
+      fund: fund  // 兼容旧代码
     });
 
     console.log(`资金已减少: ${amount}元 (${description || '无描述'})`);

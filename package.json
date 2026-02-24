@@ -6,15 +6,20 @@
   "scripts": {
     "build:h5": "vite build --mode h5",
     "dev:h5": "vite --mode h5",
+    "dev:embedded": "node scripts/dev-embedded.js",
     "build:mp-weixin": "uni build --platform mp-weixin",
     "dev:mp-weixin": "uni --platform mp-weixin",
+    "server": "node server/embedded-server.js",
+    "dev:all": "concurrently \"npm run dev:h5\" \"npm run server\"",
     "copy:cordova": "node scripts/copy-to-cordova.js",
     "build:apk": "bash scripts/build-apk.sh"
   },
   "dependencies": {
     "@dcloudio/uni-app": "3.0.0-alpha-5000120260211001",
     "@dcloudio/uni-h5": "3.0.0-alpha-5000120260211001",
-    "vue": "^3.5.13"
+    "qrcode": "^1.5.4",
+    "vue": "^3.5.13",
+    "ws": "^8.19.0"
   },
   "devDependencies": {
     "@dcloudio/vite-plugin-uni": "3.0.0-alpha-5000120260211001",
