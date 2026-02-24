@@ -37,57 +37,77 @@
 </template>
 
 <script>
-import { ref, onMounted, onUnmounted } from 'vue';
-import socketService from '@/utils/socket';
+import socketService from '@/utils/socket.js'
 
 export default {
-	setup() {
-		const teaAmount = ref(0);
-		const teaHistory = ref([]);
+  data() {
+    return {
+      teaAmount: 0,
+      teaHistory: [],
+      currentRoom: null,
+      teaListHandler: null
+    }
+  },
 
-		const handleAddTea = () => {
-			uni.navigateTo({
-				url: '/pages/add-tea/add-tea',
-			});
-		};
+  onLoad() {
+    this.loadTeaData();
+    this.setupSocketListeners();
+  },
 
-		const formatTime = (timestamp) => {
-			if (!timestamp) return '';
-			const date = new Date(timestamp);
-			return `${date.getMonth() + 1}/${date.getDate()} ${String(
-				date.getHours()
-			).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
-		};
+  onUnload() {
+    if (this.teaListHandler) {
+      socketService.off('TEA_LIST', this.teaListHandler);
+    }
+  },
 
-		const loadTeaData = () => {
-			socketService.sendMessage({
-				type: 'GET_TEA_LIST',
-				data: {},
-			});
-		};
+  methods: {
+    loadTeaData() {
+      const room = uni.getStorageSync('currentRoom');
 
-		const handleTeaList = (message) => {
-			teaAmount.value = message.data.totalAmount || 0;
-			teaHistory.value = message.data.list || [];
-		};
+      // Add validation that currentRoom exists in storage
+      if (!room || !room.id) {
+        uni.showToast({
+          title: '房间信息无效',
+          icon: 'none'
+        });
+        setTimeout(() => {
+          uni.navigateBack();
+        }, 1500);
+        return;
+      }
 
-		onMounted(() => {
-			socketService.on('TEA_LIST', handleTeaList);
-			loadTeaData();
-		});
+      this.currentRoom = room;
 
-		onUnmounted(() => {
-			socketService.off('TEA_LIST', handleTeaList);
-		});
+      socketService.send({
+        type: 'GET_TEA_LIST',
+        data: {},
+      });
+    },
 
-		return {
-			teaAmount,
-			teaHistory,
-			handleAddTea,
-			formatTime,
-		};
-	},
-};
+    setupSocketListeners() {
+      // Store listener callback for proper cleanup
+      this.teaListHandler = (message) => {
+        this.teaAmount = message.data.totalAmount || 0;
+        this.teaHistory = message.data.list || [];
+      };
+      socketService.on('TEA_LIST', this.teaListHandler);
+    },
+
+    handleAddTea() {
+      uni.navigateTo({
+        url: '/pages/add-tea/add-tea',
+      });
+    },
+
+    formatTime(timestamp) {
+      if (!timestamp) return '';
+      const date = new Date(timestamp);
+      return `${date.getMonth() + 1}/${date.getDate()} ${String(
+        date.getHours()
+      ).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+    }
+  }
+}
 </script>
 
 <style scoped lang="scss">

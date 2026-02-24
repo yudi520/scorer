@@ -52,70 +52,93 @@
 </template>
 
 <script>
-import { ref, onMounted, onUnmounted } from 'vue';
-import socketService from '@/utils/socket';
+import socketService from '@/utils/socket.js'
 
 export default {
-	setup() {
-		const totalAmount = ref(0);
-		const perPersonAmount = ref(0);
-		const settleList = ref([]);
+  data() {
+    return {
+      totalAmount: 0,
+      perPersonAmount: 0,
+      settleList: [],
+      currentRoom: null,
+      settleListHandler: null,
+      settleSuccessHandler: null
+    }
+  },
 
-		const handleConfirmSettle = () => {
-			uni.showModal({
-				title: '确认结算',
-				content: '确认要结算当前账单吗？',
-				success: (res) => {
-					if (res.confirm) {
-						socketService.sendMessage({
-							type: 'CONFIRM_SETTLE',
-							data: {},
-						});
-					}
-				},
-			});
-		};
+  onLoad() {
+    this.loadSettleData();
+    this.setupSocketListeners();
+  },
 
-		const loadSettleData = () => {
-			socketService.sendMessage({
-				type: 'GET_SETTLE_LIST',
-				data: {},
-			});
-		};
+  onUnload() {
+    if (this.settleListHandler) {
+      socketService.off('SETTLE_LIST', this.settleListHandler);
+    }
+    if (this.settleSuccessHandler) {
+      socketService.off('SETTLE_SUCCESS', this.settleSuccessHandler);
+    }
+  },
 
-		const handleSettleList = (message) => {
-			totalAmount.value = message.data.totalAmount || 0;
-			perPersonAmount.value = message.data.perPersonAmount || 0;
-			settleList.value = message.data.list || [];
-		};
+  methods: {
+    loadSettleData() {
+      const room = uni.getStorageSync('currentRoom');
 
-		const handleSettleSuccess = (message) => {
-			uni.showToast({
-				title: '结算成功',
-				icon: 'success',
-			});
-			loadSettleData();
-		};
+      // Add validation that currentRoom exists in storage
+      if (!room || !room.id) {
+        uni.showToast({
+          title: '房间信息无效',
+          icon: 'none'
+        });
+        setTimeout(() => {
+          uni.navigateBack();
+        }, 1500);
+        return;
+      }
 
-		onMounted(() => {
-			socketService.on('SETTLE_LIST', handleSettleList);
-			socketService.on('SETTLE_SUCCESS', handleSettleSuccess);
-			loadSettleData();
-		});
+      this.currentRoom = room;
 
-		onUnmounted(() => {
-			socketService.off('SETTLE_LIST', handleSettleList);
-			socketService.off('SETTLE_SUCCESS', handleSettleSuccess);
-		});
+      socketService.send({
+        type: 'GET_SETTLE_LIST',
+        data: {},
+      });
+    },
 
-		return {
-			totalAmount,
-			perPersonAmount,
-			settleList,
-			handleConfirmSettle,
-		};
-	},
-};
+    setupSocketListeners() {
+      // Store listener callbacks for proper cleanup
+      this.settleListHandler = (message) => {
+        this.totalAmount = message.data.totalAmount || 0;
+        this.perPersonAmount = message.data.perPersonAmount || 0;
+        this.settleList = message.data.list || [];
+      };
+      socketService.on('SETTLE_LIST', this.settleListHandler);
+
+      this.settleSuccessHandler = (message) => {
+        uni.showToast({
+          title: '结算成功',
+          icon: 'success',
+        });
+        this.loadSettleData();
+      };
+      socketService.on('SETTLE_SUCCESS', this.settleSuccessHandler);
+    },
+
+    handleConfirmSettle() {
+      uni.showModal({
+        title: '确认结算',
+        content: '确认要结算当前账单吗？',
+        success: (res) => {
+          if (res.confirm) {
+            socketService.send({
+              type: 'CONFIRM_SETTLE',
+              data: {},
+            });
+          }
+        },
+      });
+    }
+  }
+}
 </script>
 
 <style scoped lang="scss">
