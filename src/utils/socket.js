@@ -11,6 +11,7 @@ class SocketService {
     this.pendingMessages = [];
     this.maxPendingMessages = 100;
     this.isConnecting = false;
+    this.isFlushingPending = false; // N1: Flag to prevent re-entrancy in flushPendingMessages
   }
 
   connect() {
@@ -26,6 +27,9 @@ class SocketService {
     this.isConnecting = true;
 
     return new Promise((resolve, reject) => {
+      // N2: Add settled flag to ensure Promise is only resolved/rejected once
+      let settled = false;
+
       // C1: Remove old event listeners before adding new ones
       uni.offSocketOpen();
       uni.offSocketMessage();
@@ -39,18 +43,24 @@ class SocketService {
 
       // C2: Add connection timeout (10 seconds)
       const timeoutId = setTimeout(() => {
-        this.isConnecting = false;
-        reject(new Error('Connection timeout'));
+        if (!settled) {
+          settled = true;
+          this.isConnecting = false;
+          reject(new Error('Connection timeout'));
+        }
       }, 10000);
 
       uni.onSocketOpen(() => {
-        clearTimeout(timeoutId);
-        console.log('WebSocket connected');
-        this.isConnected = true;
-        this.isConnecting = false;
-        this.reconnectCount = 0;
-        this.flushPendingMessages();
-        resolve();
+        if (!settled) {
+          settled = true;
+          clearTimeout(timeoutId);
+          console.log('WebSocket connected');
+          this.isConnected = true;
+          this.isConnecting = false;
+          this.reconnectCount = 0;
+          this.flushPendingMessages();
+          resolve();
+        }
       });
 
       uni.onSocketMessage((res) => {
@@ -66,14 +76,20 @@ class SocketService {
       });
 
       uni.onSocketError((err) => {
-        clearTimeout(timeoutId);
-        this.isConnecting = false;
-        console.error('WebSocket error:', err);
-        reject(err);
+        if (!settled) {
+          settled = true;
+          clearTimeout(timeoutId);
+          this.isConnecting = false;
+          console.error('WebSocket error:', err);
+          reject(err);
+        }
       });
 
       uni.onSocketClose(() => {
-        clearTimeout(timeoutId);
+        if (!settled) {
+          settled = true;
+          clearTimeout(timeoutId);
+        }
         console.log('WebSocket closed');
         this.isConnected = false;
         this.isConnecting = false;
@@ -87,7 +103,10 @@ class SocketService {
       this.reconnectCount++;
       console.log(`Reconnecting... (${this.reconnectCount}/${this.maxReconnect})`);
       this.reconnectTimer = setTimeout(() => {
-        this.connect().catch(() => {});
+        // N3: Add error logging to autoReconnect catch block
+        this.connect().catch((err) => {
+          console.error('Auto-reconnect failed:', err);
+        });
       }, 2000);
     }
   }
@@ -109,7 +128,7 @@ class SocketService {
     }
   }
 
-  send(data) {
+  send(data, bypassQueue = false) {
     if (this.isConnected) {
       // I5: Add error handling for sendSocketMessage
       try {
@@ -119,25 +138,53 @@ class SocketService {
         return true;
       } catch (err) {
         console.error('Send message error:', err);
+        // N1: If send fails during flush, don't re-queue to prevent infinite loop
+        if (!bypassQueue) {
+          if (this.pendingMessages.length >= this.maxPendingMessages) {
+            // Drop oldest message when queue is full
+            this.pendingMessages.shift();
+            console.warn('Pending message queue full, dropped oldest message');
+          }
+          this.pendingMessages.push(data);
+        }
         return false;
       }
     } else {
       // I1: Limit pending messages to maxPendingMessages
-      if (this.pendingMessages.length >= this.maxPendingMessages) {
-        // Drop oldest message when queue is full
-        this.pendingMessages.shift();
-        console.warn('Pending message queue full, dropped oldest message');
+      // N1: Don't queue if bypassQueue is true (called from flush)
+      if (!bypassQueue) {
+        if (this.pendingMessages.length >= this.maxPendingMessages) {
+          // Drop oldest message when queue is full
+          this.pendingMessages.shift();
+          console.warn('Pending message queue full, dropped oldest message');
+        }
+        this.pendingMessages.push(data);
       }
-      this.pendingMessages.push(data);
       return false;
     }
   }
 
   flushPendingMessages() {
-    while (this.pendingMessages.length > 0) {
-      const msg = this.pendingMessages.shift();
-      this.send(msg);
+    // N1: Prevent re-entrancy and infinite loop
+    if (this.isFlushingPending) {
+      return;
     }
+
+    // N1: Clear the queue first, then iterate to prevent infinite loop if send() fails
+    const messages = this.pendingMessages.splice(0); // Creates a copy and clears the array
+
+    if (messages.length === 0) {
+      return;
+    }
+
+    this.isFlushingPending = true;
+
+    for (const msg of messages) {
+      // N1: Use bypassQueue flag to prevent re-queueing if send fails
+      this.send(msg, true);
+    }
+
+    this.isFlushingPending = false;
   }
 
   close() {
