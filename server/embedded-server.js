@@ -113,23 +113,12 @@ class EmbeddedServer {
     // 请求根路径返回 index.html
     let filePath = req.url === '/' ? '/index.html' : req.url;
 
-    // 构建 H5 构建目录的路径
-    const h5Path = path.join(__dirname, '../dist/build/h5');
-
-    // 备用：使用 dist 目录
+    // 直接使用 dist 目录（包含 index.html）
     const distPath = path.join(__dirname, '../dist');
-
-    // 尝试优先使用 h5Path，如果不存在则使用 distPath
-    let staticPath;
-    if (fs.existsSync(h5Path)) {
-      staticPath = h5Path;
-    } else {
-      staticPath = distPath;
-    }
 
     // 安全检查：防止路径遍历攻击
     const safePath = path.normalize(filePath).replace(/^(\.\.[\/\\])+/g, '');
-    const fullPath = path.join(staticPath, safePath);
+    const fullPath = path.join(distPath, safePath);
 
     fs.readFile(fullPath, (err, data) => {
       if (err) {
