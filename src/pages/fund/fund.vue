@@ -35,25 +35,61 @@
 </template>
 
 <script>
+import socketService from '@/utils/socket.js'
+
 export default {
   data() {
     return {
       currentFund: 0,
-      fundHistory: []
+      fundHistory: [],
+      currentRoom: null
     }
   },
 
   onLoad() {
     this.loadFundData();
+    this.setupSocketListeners();
+  },
+
+  onUnload() {
+    if (this.fundUpdatedHandler) {
+      socketService.off('fundUpdated', this.fundUpdatedHandler);
+    }
   },
 
   methods: {
     loadFundData() {
       const room = uni.getStorageSync('currentRoom');
-      if (room && room.fund) {
+
+      // Add validation that currentRoom exists in storage
+      if (!room || !room.id) {
+        uni.showToast({
+          title: '房间信息无效',
+          icon: 'none'
+        });
+        setTimeout(() => {
+          uni.navigateBack();
+        }, 1500);
+        return;
+      }
+
+      this.currentRoom = room;
+
+      if (room.fund) {
         this.currentFund = room.fund.current || 0;
         this.fundHistory = room.fund.history || [];
       }
+    },
+
+    setupSocketListeners() {
+      // Store listener callback for proper cleanup
+      this.fundUpdatedHandler = (data) => {
+        if (data.fund) {
+          this.currentFund = data.fund.current || 0;
+          this.fundHistory = data.fund.history || [];
+        }
+      };
+      socketService.on('fundUpdated', this.fundUpdatedHandler);
     },
 
     showAddDialog() {
@@ -64,7 +100,21 @@ export default {
         placeholderText: '请输入金额',
         success: (res) => {
           if (res.confirm && res.content) {
-            this.updateFund(parseFloat(res.content));
+            const amount = parseFloat(res.content);
+
+            // Add validation for parseFloat result (NaN check)
+            if (isNaN(amount)) {
+              uni.showToast({ title: '请输入有效金额', icon: 'none' });
+              return;
+            }
+
+            // Add validation for amount ranges
+            if (amount <= 0) {
+              uni.showToast({ title: '金额必须大于0', icon: 'none' });
+              return;
+            }
+
+            this.updateFund(amount);
           }
         }
       });
@@ -78,23 +128,44 @@ export default {
         placeholderText: '请输入金额',
         success: (res) => {
           if (res.confirm && res.content) {
-            this.updateFund(-parseFloat(res.content));
+            const amount = parseFloat(res.content);
+
+            // Add validation for parseFloat result (NaN check)
+            if (isNaN(amount)) {
+              uni.showToast({ title: '请输入有效金额', icon: 'none' });
+              return;
+            }
+
+            // Add validation for amount ranges
+            if (amount <= 0) {
+              uni.showToast({ title: '金额必须大于0', icon: 'none' });
+              return;
+            }
+
+            this.updateFund(-amount);
           }
         }
       });
     },
 
     updateFund(amount) {
-      if (isNaN(amount)) {
+      // Add proper validation for parseFloat results (NaN check)
+      if (isNaN(amount) || amount === 0) {
         uni.showToast({ title: '请输入有效金额', icon: 'none' });
         return;
       }
 
-      // 更新资金逻辑
+      // Add validation for amount ranges
       const newFund = this.currentFund + amount;
+      if (newFund < 0) {
+        uni.showToast({ title: '资金不足', icon: 'none' });
+        return;
+      }
+
+      // Update local state
       this.currentFund = newFund;
 
-      // 添加记录
+      // Add record
       const record = {
         id: Date.now(),
         description: amount > 0 ? '资金增加' : '资金减少',
@@ -102,6 +173,17 @@ export default {
         time: new Date().toLocaleString()
       };
       this.fundHistory = [record, ...this.fundHistory];
+
+      // Send update via socket for real-time sync
+      if (this.currentRoom && this.currentRoom.id) {
+        socketService.send({
+          type: 'updateFund',
+          roomId: this.currentRoom.id,
+          amount: amount,
+          currentFund: newFund,
+          record: record
+        });
+      }
 
       uni.showToast({ title: '操作成功', icon: 'success' });
     }

@@ -56,23 +56,42 @@ export default {
   data() {
     return {
       room: {},
-      currentTab: 'fund'
+      currentTab: 'fund',
+      roomUpdatedHandler: null
     }
   },
 
   onLoad() {
     const room = uni.getStorageSync('currentRoom');
-    if (room) {
-      this.room = room;
+
+    // Add validation that currentRoom exists in storage
+    if (!room || !room.id) {
+      uni.showToast({
+        title: '房间信息无效，请重新创建房间',
+        icon: 'none',
+        duration: 2000
+      });
+      setTimeout(() => {
+        uni.redirectTo({
+          url: '/pages/room/create/create'
+        });
+      }, 2000);
+      return;
     }
+
+    this.room = room;
     this.setupListeners();
   },
 
   setupListeners() {
-    socketService.on('roomUpdated', (data) => {
-      this.room = data.room;
-      uni.setStorageSync('currentRoom', data.room);
-    });
+    // Store listener callback reference for proper cleanup
+    this.roomUpdatedHandler = (data) => {
+      if (data.room) {
+        this.room = data.room;
+        uni.setStorageSync('currentRoom', data.room);
+      }
+    };
+    socketService.on('roomUpdated', this.roomUpdatedHandler);
   },
 
   methods: {
@@ -83,7 +102,9 @@ export default {
   },
 
   onUnload() {
-    socketService.off('roomUpdated');
+    if (this.roomUpdatedHandler) {
+      socketService.off('roomUpdated', this.roomUpdatedHandler);
+    }
   }
 }
 </script>

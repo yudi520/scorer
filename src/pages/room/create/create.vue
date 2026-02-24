@@ -84,6 +84,13 @@ export default {
 
       const userInfo = uni.getStorageSync('userInfo');
 
+      // Add null check for userInfo
+      if (!userInfo || !userInfo.openid) {
+        uni.hideLoading();
+        uni.showToast({ title: '用户信息无效，请重新登录', icon: 'none' });
+        return;
+      }
+
       socketService.send({
         type: 'createRoom',
         name: roomName,
@@ -98,20 +105,43 @@ export default {
   },
 
   onLoad() {
-    socketService.on('roomCreated', (data) => {
+    // Store listener callback reference for proper cleanup
+    this.roomCreatedHandler = (data) => {
       uni.hideLoading();
-      // 处理房间创建成功
-    });
 
-    socketService.on('error', (data) => {
+      // Validate room data
+      if (!data.room || !data.room.id) {
+        uni.showToast({ title: '房间数据无效', icon: 'none' });
+        return;
+      }
+
+      // Store room data to storage
+      uni.setStorageSync('currentRoom', data.room);
+
+      // Navigate to room page
+      uni.redirectTo({
+        url: `/pages/room/room?id=${data.room.id}`,
+        success: () => {
+          uni.showToast({ title: '房间创建成功', icon: 'success' });
+        },
+        fail: () => {
+          uni.showToast({ title: '页面跳转失败', icon: 'none' });
+        }
+      });
+    };
+
+    this.errorHandler = (data) => {
       uni.hideLoading();
-      uni.showToast({ title: data.message, icon: 'none' });
-    });
+      uni.showToast({ title: data.message || '创建失败', icon: 'none' });
+    };
+
+    socketService.on('roomCreated', this.roomCreatedHandler);
+    socketService.on('error', this.errorHandler);
   },
 
   onUnload() {
-    socketService.off('roomCreated');
-    socketService.off('error');
+    socketService.off('roomCreated', this.roomCreatedHandler);
+    socketService.off('error', this.errorHandler);
   }
 }
 </script>
