@@ -7,7 +7,9 @@
     "build:h5": "vite build --mode h5",
     "dev:h5": "vite --mode h5",
     "build:mp-weixin": "uni build --platform mp-weixin",
-    "dev:mp-weixin": "uni --platform mp-weixin"
+    "dev:mp-weixin": "uni --platform mp-weixin",
+    "copy:cordova": "node scripts/copy-to-cordova.js",
+    "build:apk": "bash scripts/build-apk.sh"
   },
   "dependencies": {
     "@dcloudio/uni-app": "3.0.0-alpha-5000120260211001",
@@ -16,6 +18,7 @@
   },
   "devDependencies": {
     "@dcloudio/vite-plugin-uni": "3.0.0-alpha-5000120260211001",
+    "sass": "^1.97.3",
     "vite": "5.2.8"
   },
   "author": "",
