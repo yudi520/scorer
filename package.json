@@ -1,0 +1,21 @@
+{
+  "name": "scorer-h5",
+  "version": "1.0.0",
+  "description": "计分器 H5 应用",
+  "main": "main.js",
+  "scripts": {
+    "build:h5": "uni build --platform h5",
+    "dev:h5": "uni --platform h5"
+  },
+  "dependencies": {
+    "@dcloudio/uni-app": "3.0.0-alpha-5000120260211001",
+    "@dcloudio/uni-h5": "3.0.0-alpha-5000120260211001",
+    "vue": "^3.5.13"
+  },
+  "devDependencies": {
+    "@dcloudio/vite-plugin-uni": "3.0.0-alpha-5000120260211001",
+    "vite": "5.2.8"
+  },
+  "author": "",
+  "license": "MIT"
+}
