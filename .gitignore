@@ -4,6 +4,12 @@ node_modules
 # Cordova Android 打包环境（本地构建用，体积约 1GB）
 cordova/
 
+# 构建产物（Docker/APK 构建时重新生成，不入库）
+dist/
+
+# 本地文档笔记（仅本地保留）
+docs/
+
 # 大文件与本地日志（APK 请通过 GitHub Release 分发）
 *.apk
 logcat_output.txt
