@@ -1,0 +1,30 @@
+# 依赖（构建阶段内会重新安装）
+node_modules
+**/node_modules
+
+# 本地已有构建产物（Docker 内会重新构建）
+dist
+
+# Cordova/Android 相关
+platforms
+*.apk
+
+# Git 与编辑器
+.git
+.idea
+.trae
+.claude
+.worktrees
+
+# 日志与临时文件
+logcat_output.txt
+temp
+docs
+
+# Docker 自身
+Dockerfile
+docker-compose.yml
+.dockerignore
+
+# 部署脚本
+deploy.sh

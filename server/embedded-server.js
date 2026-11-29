@@ -3,17 +3,43 @@
  * 提供 WebSocket 和 HTTP 静态文件服务
  */
 
-const http = require('http');
-const fs = require('fs');
-const path = require('path');
-const WebSocket = require('ws');
+const http = require("http");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const WebSocket = require("ws");
+
+let cordovaBridge = null;
+try {
+  cordovaBridge = require("cordova-bridge");
+} catch (error) {
+  // Local Node runs do not expose the Cordova bridge module.
+}
 
 class EmbeddedServer {
   constructor() {
     this.httpServer = null;
     this.wsServer = null;
-    this.port = 8080;
+    this.port = process.env.PORT ? parseInt(process.env.PORT, 10) : 19721;
     this.rooms = new Map();
+    this.staticRoot = this.resolveStaticRoot();
+  }
+
+  resolveStaticRoot() {
+    const candidates = [
+      path.join(__dirname, "dist"),
+      path.join(__dirname, "../dist"),
+      path.join(__dirname, ".."),
+      path.join(process.cwd(), "dist"),
+    ];
+
+    for (const candidate of candidates) {
+      if (fs.existsSync(path.join(candidate, "index.html"))) {
+        return candidate;
+      }
+    }
+
+    return candidates[0];
   }
 
   /**
@@ -29,25 +55,39 @@ class EmbeddedServer {
       // 创建 WebSocket 服务器
       this.wsServer = new WebSocket.Server({ server: this.httpServer });
 
-      this.wsServer.on('connection', (ws, req) => {
+      this.wsServer.on("connection", (ws, req) => {
         this.handleWebSocketConnection(ws, req);
       });
 
       // 启动监听
-      this.httpServer.listen(this.port, '0.0.0.0', () => {
-        console.log('✅ 服务器已启动在端口', this.port);
-        console.log('📝 访问地址: http://localhost:' + this.port);
+      this.httpServer.listen(this.port, "0.0.0.0", () => {
+        const serverInfo = this.getServerInfo();
+        console.log("✅ 服务器已启动在端口", this.port);
+        console.log("📝 访问地址: http://localhost:" + this.port);
+
+        // 通知 Cordova 前端服务器已启动
+        try {
+          if (cordovaBridge && cordovaBridge.channel) {
+            cordovaBridge.channel.post("server-started", serverInfo);
+            console.log("已通知前端服务器启动成功");
+          }
+        } catch (err) {
+          console.log(
+            "无法通知前端（可能不在 nodejs-mobile 环境）:",
+            err.message,
+          );
+        }
       });
 
       // 错误处理
-      this.httpServer.on('error', (err) => {
-        console.error('❌ HTTP 服务器错误:', err);
+      this.httpServer.on("error", (err) => {
+        console.error("❌ HTTP 服务器错误:", err);
         process.exit(1);
       });
 
       return this.getServerInfo();
     } catch (err) {
-      console.error('❌ 启动失败:', err);
+      console.error("❌ 启动失败:", err);
       process.exit(1);
     }
   }
@@ -55,12 +95,59 @@ class EmbeddedServer {
   /**
    * 获取服务器信息
    */
-  getServerInfo() {
+  getServerInfo(req = null) {
+    const lanIp = this.getLanIp();
+    const lanUrl =
+      this.port === 80 ? `http://${lanIp}` : `http://${lanIp}:${this.port}`;
+
+    // 部署在服务器/容器中时，优先使用请求的 Host 头（用户实际访问的地址），
+    // 避免返回容器内网 IP 导致二维码分享地址不可用
+    if (req && req.headers && req.headers.host) {
+      const hostname = req.headers.host.replace(/:\d+$/, "");
+
+      // 嵌入式（APK 内）场景：通过 localhost 访问时仍返回局域网地址，
+      // 供房主分享给同一网络下的其他设备
+      if (!/^(localhost|127\.0\.0\.1|::1|\[::1\])$/i.test(hostname)) {
+        const forwardedProto = req.headers["x-forwarded-proto"];
+        const protocol = forwardedProto
+          ? forwardedProto.split(",")[0].trim()
+          : "http";
+        return {
+          port: this.port,
+          lanIp,
+          lanUrl: `${protocol}://${req.headers.host}`,
+          qrCodeUrl: `${protocol}://${req.headers.host}`,
+        };
+      }
+    }
+
     return {
       port: this.port,
-      lanUrl: `http://localhost:${this.port}`,
-      qrCodeUrl: `http://localhost:${this.port}`
+      lanIp,
+      lanUrl,
+      qrCodeUrl: lanUrl,
     };
+  }
+
+  getLanIp() {
+    const interfaces = os.networkInterfaces();
+
+    for (const networkEntries of Object.values(interfaces)) {
+      for (const network of networkEntries || []) {
+        const family =
+          typeof network.family === "string"
+            ? network.family
+            : network.family === 4
+              ? "IPv4"
+              : "";
+
+        if (!network.internal && family === "IPv4") {
+          return network.address;
+        }
+      }
+    }
+
+    return "127.0.0.1";
   }
 
   /**
@@ -68,7 +155,7 @@ class EmbeddedServer {
    */
   handleHttpRequest(req, res) {
     // 处理 API 请求
-    if (req.url.startsWith('/api/')) {
+    if (req.url.startsWith("/api/")) {
       this.handleApiRequest(req, res);
       return;
     }
@@ -82,19 +169,19 @@ class EmbeddedServer {
    */
   handleApiRequest(req, res) {
     const url = req.url.substring(5); // 移除 '/api/'
-    const [path, query] = url.split('?');
+    const [path, query] = url.split("?");
 
-    res.setHeader('Content-Type', 'application/json');
+    res.setHeader("Content-Type", "application/json");
 
     switch (path) {
-      case 'server-info':
-        const info = this.getServerInfo();
+      case "server-info":
+        const info = this.getServerInfo(req);
         res.writeHead(200);
         res.end(JSON.stringify(info));
         break;
 
-      case 'rooms':
-        if (req.method === 'GET') {
+      case "rooms":
+        if (req.method === "GET") {
           res.writeHead(200);
           res.end(JSON.stringify(Array.from(this.rooms.values())));
         }
@@ -102,7 +189,7 @@ class EmbeddedServer {
 
       default:
         res.writeHead(404);
-        res.end(JSON.stringify({ error: 'Not found' }));
+        res.end(JSON.stringify({ error: "Not found" }));
     }
   }
 
@@ -111,35 +198,36 @@ class EmbeddedServer {
    */
   serveStaticFile(req, res) {
     // 请求根路径返回 index.html
-    let filePath = req.url === '/' ? '/index.html' : req.url;
-
-    // 直接使用 dist 目录（包含 index.html）
-    const distPath = path.join(__dirname, '../dist');
+    let filePath = req.url === "/" ? "/index.html" : req.url;
 
     // 安全检查：防止路径遍历攻击
-    const safePath = path.normalize(filePath).replace(/^(\.\.[\/\\])+/g, '');
-    const fullPath = path.join(distPath, safePath);
+    const safePath = path.normalize(filePath).replace(/^(\.\.[\/\\])+/g, "");
+    const relativePath = safePath.replace(/^[/\\]+/, "");
+    const fullPath = path.join(this.staticRoot, relativePath);
 
     fs.readFile(fullPath, (err, data) => {
       if (err) {
         res.writeHead(404);
-        res.end('File not found');
+        res.end("File not found");
         return;
       }
 
       // 设置正确的 Content-Type
       const ext = path.extname(fullPath);
       const contentTypes = {
-        '.html': 'text/html',
-        '.js': 'application/javascript',
-        '.css': 'text/css',
-        '.json': 'application/json',
-        '.png': 'image/png',
-        '.jpg': 'image/jpeg',
-        '.svg': 'image/svg+xml'
+        ".html": "text/html",
+        ".js": "application/javascript",
+        ".css": "text/css",
+        ".json": "application/json",
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".svg": "image/svg+xml",
       };
 
-      res.setHeader('Content-Type', contentTypes[ext] || 'application/octet-stream');
+      res.setHeader(
+        "Content-Type",
+        contentTypes[ext] || "application/octet-stream",
+      );
       res.writeHead(200);
       res.end(data);
     });
@@ -149,30 +237,34 @@ class EmbeddedServer {
    * 处理 WebSocket 连接
    */
   handleWebSocketConnection(ws, req) {
-    console.log('新客户端连接:', req.socket.remoteAddress);
+    console.log("新客户端连接:", req.socket.remoteAddress);
 
     ws.isAlive = true;
-    ws.on('pong', () => { ws.isAlive = true; });
+    ws.on("pong", () => {
+      ws.isAlive = true;
+    });
 
-    ws.on('message', (data) => {
+    ws.on("message", (data) => {
       try {
         const message = JSON.parse(data);
         this.handleMessage(ws, message);
       } catch (err) {
-        console.error('消息解析错误:', err);
+        console.error("消息解析错误:", err);
       }
     });
 
-    ws.on('close', () => {
-      console.log('客户端断开连接');
+    ws.on("close", () => {
+      console.log("客户端断开连接");
       this.handleDisconnect(ws);
     });
 
     // 发送欢迎消息
-    ws.send(JSON.stringify({
-      type: 'connected',
-      data: { message: '已连接到服务器' }
-    }));
+    ws.send(
+      JSON.stringify({
+        type: "connected",
+        data: { message: "已连接到服务器" },
+      }),
+    );
   }
 
   /**
@@ -182,32 +274,40 @@ class EmbeddedServer {
     const { type, data } = message;
 
     switch (type) {
-      case 'createRoom':
+      case "createRoom":
         this.createRoom(ws, data);
         break;
 
-      case 'joinRoom':
+      case "joinRoom":
         this.joinRoom(ws, data);
         break;
 
-      case 'addFund':
+      case "addFund":
         this.addFund(ws, data);
         break;
 
-      case 'subtractFund':
+      case "subtractFund":
         this.subtractFund(ws, data);
         break;
 
-      case 'addTeaFee':
+      case "addTeaFee":
         this.addTeaFee(ws, data);
         break;
 
-      case 'calculateSettlement':
+      case "calculateSettlement":
         this.calculateSettlement(ws, data);
         break;
 
+      case "dissolveRoom":
+        this.dissolveRoom(ws, data);
+        break;
+
+      case "resetRoom":
+        this.resetRoom(ws, data);
+        break;
+
       default:
-        console.log('未知消息类型:', type);
+        console.log("未知消息类型:", type);
     }
   }
 
@@ -215,41 +315,52 @@ class EmbeddedServer {
    * 创建房间
    */
   createRoom(ws, data) {
-    const { name, playerName, playerCount = 2 } = data;
+    const { name, playerName, playerCount = 2, initialFund = 0 } = data;
 
+    const creatorId = this.generateId();
     const room = {
       id: this.generateId(),
       name,
       inviteCode: this.generateInviteCode(),
       playerCount,
+      initialFund: parseFloat(initialFund) || 0,
       poolAmount: 0,
       operations: [],
       teaRecords: [],
-      players: [{
-        id: this.generateId(),
-        name: playerName,
-        isCreator: true,
-        joinedAt: Date.now()
-      }],
+      players: [
+        {
+          id: creatorId,
+          name: playerName,
+          isCreator: true,
+          initialFund: parseFloat(initialFund) || 0,
+          joinedAt: Date.now(),
+        },
+        {
+          id: "tea-bot",
+          name: "茶水",
+          isBot: true,
+          isCreator: false,
+          initialFund: 0,
+          joinedAt: Date.now(),
+        },
+      ],
       createdAt: Date.now(),
-      status: 'active'
+      status: "active",
     };
 
     this.rooms.set(room.id, room);
 
-    // 广播给所有客户端
-    this.broadcastToRoom(room.id, {
-      type: 'roomCreated',
-      data: { room }
-    });
+    // 只发送给创建者（不需要广播，因为只有创建者在房间里）
+    ws.send(
+      JSON.stringify({
+        type: "roomCreated",
+        data: { room },
+      }),
+    );
 
-    // 发送给创建者
-    ws.send(JSON.stringify({
-      type: 'roomCreated',
-      data: { room }
-    }));
-
-    console.log(`房间已创建: ${name} (${room.inviteCode})`);
+    console.log(
+      `房间已创建: ${name} (${room.inviteCode}), 初始资金: ${room.initialFund}`,
+    );
   }
 
   /**
@@ -258,24 +369,53 @@ class EmbeddedServer {
   joinRoom(ws, data) {
     const { inviteCode, playerName } = data;
 
-    const room = Array.from(this.rooms.values()).find(r => r.inviteCode === inviteCode);
+    const room = Array.from(this.rooms.values()).find(
+      (r) => r.inviteCode === inviteCode,
+    );
 
     if (!room) {
-      ws.send(JSON.stringify({
-        type: 'error',
-        data: { message: '房间不存在或邀请码错误' }
-      }));
+      ws.send(
+        JSON.stringify({
+          type: "error",
+          data: { message: "房间不存在或邀请码错误" },
+        }),
+      );
+      return;
+    }
+
+    // 检查房间是否已解散
+    if (room.status === "dissolved") {
+      ws.send(
+        JSON.stringify({
+          type: "error",
+          data: { message: "房间已解散" },
+        }),
+      );
       return;
     }
 
     // 检查玩家是否已存在
-    const existingPlayer = room.players.find(p => p.name === playerName);
+    const existingPlayer = room.players.find((p) => p.name === playerName);
     if (existingPlayer) {
       // 已存在，直接发送房间信息
-      ws.send(JSON.stringify({
-        type: 'roomJoined',
-        data: { room }
-      }));
+      ws.send(
+        JSON.stringify({
+          type: "roomJoined",
+          data: { room },
+        }),
+      );
+      return;
+    }
+
+    // 检查房间人数是否已满（不包括茶水bot）
+    const realPlayerCount = room.players.filter((p) => !p.isBot).length;
+    if (realPlayerCount >= room.playerCount) {
+      ws.send(
+        JSON.stringify({
+          type: "error",
+          data: { message: "房间人数已满" },
+        }),
+      );
       return;
     }
 
@@ -284,43 +424,49 @@ class EmbeddedServer {
       id: this.generateId(),
       name: playerName,
       isCreator: false,
-      joinedAt: Date.now()
+      initialFund: room.initialFund,
+      joinedAt: Date.now(),
     };
 
     room.players.push(newPlayer);
-    this.currentRoom = room;
 
-    // 广播给房间所有人
+    // 先发送给新玩家
+    ws.send(
+      JSON.stringify({
+        type: "roomJoined",
+        data: { room },
+      }),
+    );
+
+    // 广播给房间所有人（包括新玩家），通知有新玩家加入
     this.broadcastToRoom(room.id, {
-      type: 'playerJoined',
-      data: { room, player: newPlayer }
+      type: "playerJoined",
+      data: { room, player: newPlayer },
     });
 
-    // 发送给新玩家
-    ws.send(JSON.stringify({
-      type: 'roomJoined',
-      data: { room }
-    }));
-
-    console.log(`玩家 ${playerName} 加入房间 ${room.name}`);
+    console.log(
+      `玩家 ${playerName} 加入房间 ${room.name}，当前玩家数: ${realPlayerCount + 1}/${room.playerCount}`,
+    );
   }
 
   /**
    * 添加资金到池子
    */
   addFund(ws, data) {
-    const { roomId, playerName, amount, description = '' } = data;
+    const { roomId, playerName, amount, description = "" } = data;
 
     const room = this.rooms.get(roomId);
     if (!room) {
-      ws.send(JSON.stringify({
-        type: 'error',
-        data: { message: '房间不存在' }
-      }));
+      ws.send(
+        JSON.stringify({
+          type: "error",
+          data: { message: "房间不存在" },
+        }),
+      );
       return;
     }
 
-    const player = room.players.find(p => p.name === playerName);
+    const player = room.players.find((p) => p.name === playerName);
     const playerId = player ? player.id : room.players[0].id;
 
     const operation = {
@@ -329,7 +475,7 @@ class EmbeddedServer {
       playerName,
       amount: parseFloat(amount),
       description,
-      timestamp: Date.now()
+      timestamp: Date.now(),
     };
 
     room.operations.push(operation);
@@ -337,8 +483,8 @@ class EmbeddedServer {
 
     // 广播给房间所有人
     this.broadcastToRoom(roomId, {
-      type: 'fundAdded',
-      data: { roomId, operation, poolAmount: room.poolAmount }
+      type: "fundAdded",
+      data: { roomId, operation, poolAmount: room.poolAmount },
     });
 
     console.log(`资金已添加: ${amount}元, 当前池子: ${room.poolAmount}元`);
@@ -348,18 +494,20 @@ class EmbeddedServer {
    * 从池子取出资金
    */
   subtractFund(ws, data) {
-    const { roomId, playerName, amount, description = '' } = data;
+    const { roomId, playerName, amount, description = "" } = data;
 
     const room = this.rooms.get(roomId);
     if (!room) {
-      ws.send(JSON.stringify({
-        type: 'error',
-        data: { message: '房间不存在' }
-      }));
+      ws.send(
+        JSON.stringify({
+          type: "error",
+          data: { message: "房间不存在" },
+        }),
+      );
       return;
     }
 
-    const player = room.players.find(p => p.name === playerName);
+    const player = room.players.find((p) => p.name === playerName);
     const playerId = player ? player.id : room.players[0].id;
 
     const operation = {
@@ -368,7 +516,7 @@ class EmbeddedServer {
       playerName,
       amount: -parseFloat(amount), // 负数表示取出
       description,
-      timestamp: Date.now()
+      timestamp: Date.now(),
     };
 
     room.operations.push(operation);
@@ -376,8 +524,8 @@ class EmbeddedServer {
 
     // 广播给房间所有人
     this.broadcastToRoom(roomId, {
-      type: 'fundSubtracted',
-      data: { roomId, operation, poolAmount: room.poolAmount }
+      type: "fundSubtracted",
+      data: { roomId, operation, poolAmount: room.poolAmount },
     });
 
     console.log(`资金已取出: ${amount}元, 当前池子: ${room.poolAmount}元`);
@@ -387,34 +535,71 @@ class EmbeddedServer {
    * 添加茶水费
    */
   addTeaFee(ws, data) {
-    const { roomId, playerName, amount, description = '' } = data;
+    const { roomId, playerName, amount, description = "" } = data;
 
     const room = this.rooms.get(roomId);
     if (!room) {
-      ws.send(JSON.stringify({
-        type: 'error',
-        data: { message: '房间不存在' }
-      }));
+      ws.send(
+        JSON.stringify({
+          type: "error",
+          data: { message: "房间不存在" },
+        }),
+      );
       return;
     }
 
-    const teaRecord = {
+    const player = room.players.find((p) => p.name === playerName);
+    const teaBot = room.players.find((p) => p.name === "茶水");
+
+    if (!player || !teaBot) {
+      ws.send(
+        JSON.stringify({
+          type: "error",
+          data: { message: "玩家或茶水bot不存在" },
+        }),
+      );
+      return;
+    }
+
+    const amountValue = parseFloat(amount);
+
+    // 玩家扣钱（存入操作，正数）
+    const playerOperation = {
       id: this.generateId(),
-      playerName,
-      amount: parseFloat(amount),
-      description,
-      timestamp: Date.now()
+      playerId: player.id,
+      playerName: playerName,
+      amount: amountValue, // 正数表示存入（玩家扣钱）
+      description: description,
+      timestamp: Date.now(),
     };
 
-    room.teaRecords.push(teaRecord);
+    // 茶水bot加钱（取出操作，负数）
+    const teaOperation = {
+      id: this.generateId(),
+      playerId: teaBot.id,
+      playerName: "茶水",
+      amount: -amountValue, // 负数表示取出（茶水加钱）
+      description: description,
+      timestamp: Date.now(),
+    };
+
+    room.operations.push(playerOperation);
+    room.operations.push(teaOperation);
+
+    // 流水池不变（一进一出，互相抵消）
 
     // 广播给房间所有人
     this.broadcastToRoom(roomId, {
-      type: 'teaFeeAdded',
-      data: { roomId, teaRecord }
+      type: "teaFeeAdded",
+      data: {
+        roomId,
+        playerOperation,
+        teaOperation,
+        poolAmount: room.poolAmount,
+      },
     });
 
-    console.log(`茶水费已添加: ${amount}元`);
+    console.log(`茶水费已添加: ${playerName} 支付 ${amount}元`);
   }
 
   /**
@@ -425,10 +610,12 @@ class EmbeddedServer {
 
     const room = this.rooms.get(roomId);
     if (!room) {
-      ws.send(JSON.stringify({
-        type: 'error',
-        data: { message: '房间不存在' }
-      }));
+      ws.send(
+        JSON.stringify({
+          type: "error",
+          data: { message: "房间不存在" },
+        }),
+      );
       return;
     }
 
@@ -437,17 +624,22 @@ class EmbeddedServer {
     const teaFeePerPlayer = totalTeaFee / room.players.length;
 
     // 计算结算结果
-    const settlements = room.players.map(player => {
+    const settlements = room.players.map((player) => {
       // 该玩家的存取总额
-      const playerOperations = room.operations.filter(o => o.playerId === player.id);
-      const playerTotal = playerOperations.reduce((sum, o) => sum + o.amount, 0);
+      const playerOperations = room.operations.filter(
+        (o) => o.playerId === player.id,
+      );
+      const playerTotal = playerOperations.reduce(
+        (sum, o) => sum + o.amount,
+        0,
+      );
 
       return {
         playerId: player.id,
         playerName: player.name,
         operationTotal: playerTotal,
         teaFeeShare: teaFeePerPlayer,
-        netAmount: playerTotal - teaFeePerPlayer
+        netAmount: playerTotal - teaFeePerPlayer,
       };
     });
 
@@ -457,16 +649,82 @@ class EmbeddedServer {
       poolAmount: room.poolAmount,
       totalTeaFee,
       teaFeePerPlayer,
-      calculatedAt: Date.now()
+      calculatedAt: Date.now(),
     };
 
     // 广播给房间所有人
     this.broadcastToRoom(roomId, {
-      type: 'settlementCalculated',
-      data: result
+      type: "settlementCalculated",
+      data: result,
     });
 
-    console.log('结算已计算完成');
+    console.log("结算已计算完成");
+  }
+
+  /**
+   * 解散房间
+   */
+  dissolveRoom(ws, data) {
+    const { roomId } = data;
+
+    const room = this.rooms.get(roomId);
+    if (!room) {
+      ws.send(
+        JSON.stringify({
+          type: "error",
+          data: { message: "房间不存在" },
+        }),
+      );
+      return;
+    }
+
+    // 标记房间为已解散
+    room.status = "dissolved";
+
+    // 广播给所有客户端
+    this.broadcastToRoom(roomId, {
+      type: "roomDissolved",
+      data: { roomId },
+    });
+
+    // 从房间列表中删除
+    this.rooms.delete(roomId);
+
+    console.log(`房间已解散: ${room.name} (${room.inviteCode})`);
+  }
+
+  /**
+   * 清零房间
+   */
+  resetRoom(ws, data) {
+    const { roomId } = data;
+
+    const room = this.rooms.get(roomId);
+    if (!room) {
+      ws.send(
+        JSON.stringify({
+          type: "error",
+          data: { message: "房间不存在" },
+        }),
+      );
+      return;
+    }
+
+    room.poolAmount = 0;
+    room.initialFund = 0;
+    room.operations = [];
+    room.teaRecords = [];
+    room.players = room.players.map((player) => ({
+      ...player,
+      initialFund: 0,
+    }));
+
+    this.broadcastToRoom(roomId, {
+      type: "roomReset",
+      data: { room },
+    });
+
+    console.log(`房间已清零: ${room.name} (${room.inviteCode})`);
   }
 
   /**
@@ -475,7 +733,7 @@ class EmbeddedServer {
   broadcastToRoom(roomId, message) {
     const msg = JSON.stringify(message);
 
-    this.wsServer.clients.forEach(client => {
+    this.wsServer.clients.forEach((client) => {
       if (client.readyState === WebSocket.OPEN) {
         client.send(msg);
       }
@@ -500,8 +758,8 @@ class EmbeddedServer {
    * 生成6位邀请码
    */
   generateInviteCode() {
-    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-    let code = '';
+    const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    let code = "";
     for (let i = 0; i < 6; i++) {
       code += chars.charAt(Math.floor(Math.random() * chars.length));
     }
@@ -518,8 +776,14 @@ class EmbeddedServer {
     if (this.httpServer) {
       this.httpServer.close();
     }
-    console.log('服务器已停止');
+    console.log("服务器已停止");
   }
+}
+
+// 当直接运行此文件时，自动启动服务器
+if (require.main === module) {
+  const server = new EmbeddedServer();
+  server.start();
 }
 
 module.exports = EmbeddedServer;
