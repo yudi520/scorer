@@ -54,13 +54,15 @@ npm run dev:all
 
 ## 打包 APK（可选）
 
-房主也可以用 Android APP 开房（内嵌 Node.js 服务器，局域网内其他人扫码加入）：
+房主也可以用 Android APP 开房（内嵌 Node.js 服务器，局域网内其他人扫码加入）。
 
-```bash
-npm run build:h5
-npm run copy:cordova
-bash scripts/build-apk.sh
+前提：Android SDK、JDK、Gradle 环境就绪（脚本顶部有路径配置），Cordova 打包环境位于 `cordova/` 目录：
+
+```bat
+build-apk.bat
 ```
+
+APK 输出到项目根目录（`scorer-debug.apk`）。
 
 ## 技术架构
 

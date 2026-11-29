@@ -12,8 +12,7 @@
     "dev:mp-weixin": "uni --platform mp-weixin",
     "server": "node server/embedded-server.js",
     "dev:all": "concurrently \"npm run dev:h5\" \"npm run server\"",
-    "copy:cordova": "node scripts/copy-to-cordova.js",
-    "build:apk": "bash scripts/build-apk.sh"
+    "build:apk": "build-apk.bat"
   },
   "dependencies": {
     "@dcloudio/uni-app": "3.0.0-alpha-5000120260211001",

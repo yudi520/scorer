@@ -1,6 +1,9 @@
 node_modules
 .worktrees/
 
+# Cordova Android 打包环境（本地构建用，体积约 1GB）
+cordova/
+
 # 大文件与本地日志（APK 请通过 GitHub Release 分发）
 *.apk
 logcat_output.txt

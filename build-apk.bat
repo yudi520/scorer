@@ -7,7 +7,7 @@ echo Build APK
 echo ========================================
 
 set "SCORER=E:\others\app\scorer\Scorer"
-set "CORDOVA=E:\others\app\scorer\Score"
+set "CORDOVA=E:\others\app\scorer\Scorer\cordova"
 set "WWW=%CORDOVA%\www"
 set "NODEPROJ=%WWW%\nodejs-project"
 set "PLATFORM_WWW=%CORDOVA%\platforms\android\platform_www"

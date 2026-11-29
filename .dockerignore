@@ -7,6 +7,7 @@ dist
 
 # Cordova/Android 相关
 platforms
+cordova
 *.apk
 
 # Git 与编辑器

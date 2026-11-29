@@ -1,6 +1,0 @@
-{
-  "usingComponents": {
-    "tabbar": "/components/tabbar/tabbar"
-  },
-  "navigationBarTitleText": "结算"
-}
