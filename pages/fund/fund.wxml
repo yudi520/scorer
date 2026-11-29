@@ -1,9 +1,9 @@
 <view class="container">
   <view class="my-info">
     <view class="info-left">
-      <image 
-        class="avatar" 
-        src="{{currentUser.avatar}}" 
+      <image
+        class="avatar"
+        src="{{currentUser.avatar}}"
         mode="aspectFill"
       />
       <view class="info-detail">
@@ -28,7 +28,7 @@
     <view class="section-header">
       <text class="section-title">资金记录</text>
     </view>
-    
+
     <view class="record-list" wx:if="{{records.length > 0}}">
       <view class="record-item" wx:for="{{records}}" wx:key="index">
         <view class="record-info">
@@ -52,18 +52,24 @@
       <text class="modal-title">{{modalType === 'deposit' ? '转入金额' : '转出金额'}}</text>
       <view class="amount-input-wrap">
         <text class="currency">¥</text>
-        <input 
-          class="amount-input" 
-          type="digit"
-          placeholder="0.00"
-          focus="{{showModal}}"
-          bindinput="onAmountInput"
-          value="{{amount}}"
-        />
+        <view class="amount-display">{{amount || '请选择金额'}}</view>
       </view>
-      <input 
-        class="input-field note-input" 
-        placeholder="备注（可选）" 
+      <view class="preset-amounts">
+        <view class="preset-row" wx:for="{{presetAmountRows}}" wx:for-item="row" wx:key="index">
+          <view
+            class="preset-item {{amount === item ? 'active' : ''}}"
+            wx:for="{{row}}"
+            wx:key="*this"
+            data-amount="{{item}}"
+            bindtap="selectAmount"
+          >
+            {{item}}
+          </view>
+        </view>
+      </view>
+      <input
+        class="input-field note-input"
+        placeholder="备注（可选）"
         maxlength="50"
         bindinput="onNoteInput"
         value="{{note}}"

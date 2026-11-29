@@ -80,7 +80,7 @@ export default {
       // 在 Cordova 环境中启动服务器
       // #ifdef APP-PLUS
       if (window.nodejs) {
-        window.nodejs.start('nodejs-project/main.js', () => {
+        window.nodejs.start('main.js', () => {
           console.log('Node.js 服务器已启动');
           this.serverRunning = true;
           this.getServerInfo();

@@ -1,4 +1,4 @@
-const SERVER_URL = 'ws://localhost:8080';
+const SERVER_URL = 'ws://localhost:19721';
 
 class SocketService {
   constructor() {

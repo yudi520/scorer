@@ -1,4 +1,4 @@
-const DEFAULT_SERVER_URL = 'ws://localhost:8080';
+const DEFAULT_SERVER_URL = "ws://localhost:19721";
 
 class SocketService {
   constructor() {
@@ -11,24 +11,56 @@ class SocketService {
     this.pendingMessages = [];
     this.maxPendingMessages = 100;
     this.isConnecting = false;
-    this.isFlushingPending = false; // N1: Flag to prevent re-entrancy in flushPendingMessages
+    this.isFlushingPending = false;
+    this.useNativeWebSocket = false;
 
     // 自动检测服务器地址
     this.serverUrl = this.autoDetectServerUrl();
   }
 
+  isEmbeddedRuntime() {
+    if (typeof window === "undefined") {
+      return false;
+    }
+
+    if (window.cordova || window.nodejs || window.__SCORER_EMBEDDED_RUNTIME__) {
+      return true;
+    }
+
+    const location = window.location;
+    if (!location) {
+      return false;
+    }
+
+    const isLocalhostAssetLoader =
+      location.protocol === "https:" &&
+      (location.hostname === "localhost" || location.hostname === "127.0.0.1");
+
+    return isLocalhostAssetLoader;
+  }
+
   /**
    * 自动检测服务器地址
    * 在 H5 模式下，使用当前页面的 host
+   * 在 Cordova/Android 模式下，使用 localhost
    */
   autoDetectServerUrl() {
-    // #ifdef H5
-    if (typeof window !== 'undefined' && window.location) {
-      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    if (this.isEmbeddedRuntime()) {
+      console.log("检测到嵌入式运行环境，使用本地服务器:", DEFAULT_SERVER_URL);
+      return DEFAULT_SERVER_URL;
+    }
+
+    // H5 模式：使用当前页面的 host
+    if (
+      typeof window !== "undefined" &&
+      window.location &&
+      window.location.host
+    ) {
+      const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
       const host = window.location.host;
+      console.log("H5 模式，使用当前页面 host:", `${protocol}//${host}`);
       return `${protocol}//${host}`;
     }
-    // #endif
 
     return DEFAULT_SERVER_URL;
   }
@@ -38,103 +70,208 @@ class SocketService {
    */
   setServerUrl(url) {
     this.serverUrl = url;
-    console.log('服务器地址已设置:', url);
+    console.log("服务器地址已设置:", url);
   }
 
   connect(customUrl) {
-    const serverUrl = customUrl || this.serverUrl;
+    const requestedUrl = customUrl || this.serverUrl;
+    const serverUrl =
+      this.isEmbeddedRuntime() && !customUrl
+        ? DEFAULT_SERVER_URL
+        : requestedUrl;
+
+    // 调试输出
+    if (typeof window !== "undefined" && window.debugLog) {
+      window.debugLog("WebSocket.connect() 开始");
+      window.debugLog("目标 URL: " + serverUrl);
+      window.debugLog(
+        "embeddedRuntime: " + (this.isEmbeddedRuntime() ? "true" : "false"),
+      );
+    }
 
     // I2: Check if already connected or connecting
     if (this.isConnected) {
+      if (typeof window !== "undefined" && window.debugLog) {
+        window.debugLog("✓ 已连接");
+      }
       return Promise.resolve();
     }
 
     if (this.isConnecting) {
-      return Promise.reject(new Error('Connection already in progress'));
+      if (typeof window !== "undefined" && window.debugLog) {
+        window.debugLog("✗ 正在连接中");
+      }
+      return Promise.reject(new Error("Connection already in progress"));
     }
 
     this.isConnecting = true;
 
     return new Promise((resolve, reject) => {
-      // N2: Add settled flag to ensure Promise is only resolved/rejected once
       let settled = false;
 
-      // C1: Remove old event listeners before adding new ones
-      uni.offSocketOpen();
-      uni.offSocketMessage();
-      uni.offSocketError();
-      uni.offSocketClose();
+      const isEmbeddedRuntime = this.isEmbeddedRuntime();
+      const timeoutDuration = isEmbeddedRuntime ? 20000 : 10000;
+      let retryTimer = null;
 
-      uni.connectSocket({
-        url: serverUrl,
-        method: 'GET'
-      });
-
-      // C2: Add connection timeout (10 seconds)
       const timeoutId = setTimeout(() => {
         if (!settled) {
           settled = true;
           this.isConnecting = false;
-          reject(new Error('Connection timeout'));
-        }
-      }, 10000);
-
-      uni.onSocketOpen(() => {
-        if (!settled) {
-          settled = true;
-          clearTimeout(timeoutId);
-          console.log('WebSocket connected to:', serverUrl);
-          this.isConnected = true;
-          this.isConnecting = false;
-          this.reconnectCount = 0;
-          this.flushPendingMessages();
-          resolve();
-        }
-      });
-
-      uni.onSocketMessage((res) => {
-        try {
-          const data = JSON.parse(res.data);
-          const callbacks = this.listeners.get(data.type);
-          if (callbacks) {
-            callbacks.forEach(cb => cb(data));
+          if (retryTimer) {
+            clearTimeout(retryTimer);
+            retryTimer = null;
           }
+          if (typeof window !== "undefined" && window.debugLog) {
+            window.debugLog("✗ 连接超时");
+          }
+          reject(new Error("Connection timeout"));
+        }
+      }, timeoutDuration);
+
+      const cleanupRetryTimer = () => {
+        if (retryTimer) {
+          clearTimeout(retryTimer);
+          retryTimer = null;
+        }
+      };
+
+      const scheduleRetry = (reason) => {
+        if (!isEmbeddedRuntime || settled || retryTimer) {
+          return false;
+        }
+
+        console.log(`WebSocket 连接未就绪，等待重试: ${reason}`);
+        retryTimer = setTimeout(() => {
+          retryTimer = null;
+          attemptConnection();
+        }, 500);
+        return true;
+      };
+
+      if (typeof window !== "undefined" && window.debugLog) {
+        window.debugLog("开始连接 WebSocket...");
+      }
+
+      console.log(
+        `尝试连接 WebSocket: ${serverUrl} (超时: ${timeoutDuration}ms)`,
+      );
+
+      const attemptConnection = () => {
+        if (settled) {
+          return;
+        }
+
+        try {
+          this.ws = new WebSocket(serverUrl);
+          if (typeof window !== "undefined" && window.debugLog) {
+            window.debugLog("WebSocket 对象已创建");
+          }
+
+          this.ws.onopen = () => {
+            if (!settled) {
+              settled = true;
+              cleanupRetryTimer();
+              clearTimeout(timeoutId);
+              console.log("WebSocket connected to:", serverUrl);
+              if (typeof window !== "undefined" && window.debugLog) {
+                window.debugLog("✓ WebSocket 连接成功");
+              }
+              this.isConnected = true;
+              this.isConnecting = false;
+              this.reconnectCount = 0;
+              this.flushPendingMessages();
+              resolve();
+            }
+          };
+
+          this.ws.onmessage = (event) => {
+            try {
+              const message = JSON.parse(event.data);
+              console.log("收到 WebSocket 消息:", message);
+              const callbacks = this.listeners.get(message.type);
+              if (callbacks) {
+                callbacks.forEach((cb) => cb(message.data));
+              }
+            } catch (err) {
+              console.error("Parse message error:", err);
+            }
+          };
+
+          this.ws.onerror = (err) => {
+            if (settled) {
+              return;
+            }
+
+            console.error("WebSocket error:", err);
+            if (typeof window !== "undefined" && window.debugLog) {
+              window.debugLog("✗ WebSocket 错误: connection failed");
+            }
+
+            if (scheduleRetry("error")) {
+              return;
+            }
+
+            settled = true;
+            cleanupRetryTimer();
+            clearTimeout(timeoutId);
+            this.isConnecting = false;
+            reject(new Error("WebSocket connection failed"));
+          };
+
+          this.ws.onclose = () => {
+            console.log("WebSocket closed");
+            if (typeof window !== "undefined" && window.debugLog) {
+              window.debugLog("WebSocket 连接关闭");
+            }
+            this.isConnected = false;
+
+            if (!settled && scheduleRetry("close")) {
+              return;
+            }
+
+            if (!settled) {
+              settled = true;
+              cleanupRetryTimer();
+              clearTimeout(timeoutId);
+              this.isConnecting = false;
+              this.autoReconnect();
+            } else {
+              this.isConnecting = false;
+            }
+          };
         } catch (err) {
-          console.error('Parse message error:', err);
-        }
-      });
+          if (!settled) {
+            if (typeof window !== "undefined" && window.debugLog) {
+              window.debugLog("✗ WebSocket 创建失败: " + err.message);
+            }
 
-      uni.onSocketError((err) => {
-        if (!settled) {
-          settled = true;
-          clearTimeout(timeoutId);
-          this.isConnecting = false;
-          console.error('WebSocket error:', err);
-          reject(err);
-        }
-      });
+            if (scheduleRetry(`create failed: ${err.message}`)) {
+              return;
+            }
 
-      uni.onSocketClose(() => {
-        if (!settled) {
-          settled = true;
-          clearTimeout(timeoutId);
+            settled = true;
+            cleanupRetryTimer();
+            clearTimeout(timeoutId);
+            this.isConnecting = false;
+            reject(err);
+          }
         }
-        console.log('WebSocket closed');
-        this.isConnected = false;
-        this.isConnecting = false;
-        this.autoReconnect();
-      });
+      };
+
+      attemptConnection();
     });
   }
 
   autoReconnect() {
     if (this.reconnectCount < this.maxReconnect) {
       this.reconnectCount++;
-      console.log(`Reconnecting... (${this.reconnectCount}/${this.maxReconnect})`);
+      console.log(
+        `Reconnecting... (${this.reconnectCount}/${this.maxReconnect})`,
+      );
       this.reconnectTimer = setTimeout(() => {
         // N3: Add error logging to autoReconnect catch block
         this.connect().catch((err) => {
-          console.error('Auto-reconnect failed:', err);
+          console.error("Auto-reconnect failed:", err);
         });
       }, 2000);
     }
@@ -159,20 +296,22 @@ class SocketService {
 
   send(data, bypassQueue = false) {
     if (this.isConnected) {
-      // I5: Add error handling for sendSocketMessage
       try {
-        uni.sendSocketMessage({
-          data: JSON.stringify(data)
-        });
-        return true;
+        const messageStr = JSON.stringify(data);
+
+        // 使用原生 WebSocket 发送
+        if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+          this.ws.send(messageStr);
+          return true;
+        }
       } catch (err) {
-        console.error('Send message error:', err);
+        console.error("Send message error:", err);
         // N1: If send fails during flush, don't re-queue to prevent infinite loop
         if (!bypassQueue) {
           if (this.pendingMessages.length >= this.maxPendingMessages) {
             // Drop oldest message when queue is full
             this.pendingMessages.shift();
-            console.warn('Pending message queue full, dropped oldest message');
+            console.warn("Pending message queue full, dropped oldest message");
           }
           this.pendingMessages.push(data);
         }
@@ -185,7 +324,7 @@ class SocketService {
         if (this.pendingMessages.length >= this.maxPendingMessages) {
           // Drop oldest message when queue is full
           this.pendingMessages.shift();
-          console.warn('Pending message queue full, dropped oldest message');
+          console.warn("Pending message queue full, dropped oldest message");
         }
         this.pendingMessages.push(data);
       }
@@ -223,11 +362,11 @@ class SocketService {
       this.reconnectTimer = null;
     }
 
-    // Clear uni-app socket listeners
-    uni.offSocketOpen();
-    uni.offSocketMessage();
-    uni.offSocketError();
-    uni.offSocketClose();
+    // 关闭原生 WebSocket
+    if (this.ws) {
+      this.ws.close();
+      this.ws = null;
+    }
 
     // Clear all message listeners
     this.listeners.clear();
@@ -241,9 +380,6 @@ class SocketService {
     // Reset connection flags
     this.isConnected = false;
     this.isConnecting = false;
-
-    // Close the socket
-    uni.closeSocket();
   }
 }
 

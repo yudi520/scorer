@@ -3,8 +3,9 @@
     {
       "path": "pages/index/index",
       "style": {
+        "navigationStyle": "custom",
         "navigationBarTitleText": "计分器",
-        "navigationBarBackgroundColor": "#1890ff",
+        "navigationBarBackgroundColor": "#FFFFFF",
         "navigationBarTextStyle": "white"
       }
     },
@@ -27,8 +28,9 @@
     {
       "path": "pages/room/room",
       "style": {
+        "navigationStyle": "custom",
         "navigationBarTitleText": "房间",
-        "navigationBarBackgroundColor": "#1890ff",
+        "navigationBarBackgroundColor": "#FFFFFF",
         "navigationBarTextStyle": "white"
       }
     },
@@ -59,7 +61,7 @@
   ],
   "globalStyle": {
     "backgroundTextStyle": "light",
-    "navigationBarBackgroundColor": "#1890ff",
+    "navigationBarBackgroundColor": "#FFFFFF",
     "navigationBarTitleText": "计分器",
     "navigationBarTextStyle": "white"
   }

@@ -1,2 +1,11 @@
 node_modules
 .worktrees/
+
+# 大文件与本地日志（APK 请通过 GitHub Release 分发）
+*.apk
+logcat_output.txt
+temp/
+
+# AI/IDE 本地目录
+.claude/
+.trae/
