@@ -72,7 +72,7 @@
 <script>
 import localDataService from '@/utils/localDataService.js'
 import socketService from '@/utils/socket.js'
-import { saveRecentRoom, updateStoredRoom } from '@/utils/roomStorage.js'
+import { saveRecentRoom, updateStoredRoom, savePlayerIdentity } from '@/utils/roomStorage.js'
 
 export default {
   data() {
@@ -111,7 +111,7 @@ export default {
         uni.hideLoading();
         uni.setStorageSync('currentRoom', data.room);
         saveRecentRoom(data.room);
-        uni.navigateTo({ url: '/pages/room/room' });
+        uni.navigateTo({ url: '/pages/room' });
       });
 
       localDataService.on('error', (data) => {
@@ -132,11 +132,15 @@ export default {
         uni.hideLoading();
         if (data && data.room) {
           uni.setStorageSync('currentRoom', data.room);
+          // 保存身份（服务器分配的成员 id + 昵称），重连时防冒名
+          if (data.yourId) {
+            savePlayerIdentity(data.room.inviteCode, data.yourId, this.playerName.trim());
+          }
           // 保存当前玩家名称
           uni.setStorageSync('currentPlayerName', this.playerName.trim());
           saveRecentRoom(data.room);
           updateStoredRoom(data.room);
-          uni.navigateTo({ url: '/pages/room/room' });
+          uni.navigateTo({ url: '/pages/room?code=' + data.room.inviteCode });
         }
       });
 
@@ -295,7 +299,17 @@ export default {
     },
 
     goBack() {
-      uni.navigateBack();
+      // 整页跳转回首页（原因同 room.vue：确定性最高）
+      // #ifdef H5
+      if (typeof window !== 'undefined' && window.location) {
+        window.location.href =
+          window.location.origin +
+          window.location.pathname +
+          '?back=1#/pages/index';
+        return;
+      }
+      // #endif
+      uni.reLaunch({ url: '/pages/index' });
     },
 
     increasePlayers() {

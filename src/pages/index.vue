@@ -33,15 +33,13 @@
                 </button>
             </view>
 
-            <!-- 服务器配置按钮（仅 APP 内显示） -->
-            <!-- #ifdef APP-PLUS -->
-            <view class="server-config">
+            <!-- 服务器配置按钮（APP 内嵌运行时显示；H5 网页用户已在服务器上，无需入口） -->
+            <view class="server-config" v-if="showServerEntry">
                 <button class="server-btn" @tap="goToServer">
                     <text class="server-icon">🖥️</text>
                     <text class="server-text">服务器设置</text>
                 </button>
             </view>
-            <!-- #endif -->
 
             <!-- 房间列表 -->
             <view class="rooms-section" v-if="recentRooms.length > 0">
@@ -83,7 +81,14 @@
                                     <text class="code-value">{{
                                         item.inviteCode
                                     }}</text>
-                                    <text class="copy-hint">点击进入</text>
+                                    <text
+                                        class="full-badge"
+                                        v-if="isRoomFull(item)"
+                                        >满人</text
+                                    >
+                                    <text class="copy-hint" v-else
+                                        >点击进入</text
+                                    >
                                 </view>
                             </view>
                         </view>
@@ -171,8 +176,10 @@
                                 <text>F</text>
                             </view>
                         </view>
-                        <text class="input-hint">测试邀请码：TEST01</text>
                     </view>
+                    <text class="join-error" v-if="joinError">{{
+                        joinError
+                    }}</text>
                 </view>
 
                 <view class="modal-footer">
@@ -200,6 +207,8 @@ import {
     getRecentRooms,
     saveRecentRoom,
     removeRecentRoom,
+    getPlayerIdentity,
+    savePlayerIdentity,
 } from "@/utils/roomStorage.js";
 
 export default {
@@ -207,20 +216,59 @@ export default {
         return {
             showModal: false,
             joinCode: "",
+            joinError: "",
             playerNickname: "",
             recentRooms: [],
             isJoining: false,
+            showServerEntry: false,
             socketService, // 防止 tree-shaking
         };
     },
 
-    onLoad() {
+    onLoad(options) {
+        // APP 内嵌运行时（Cordova WebView）显示"服务器设置"入口
+        this.showServerEntry = socketService.isEmbeddedRuntime();
         this.setupListeners();
         this.checkServerConnection();
+
+        // 支持"邀请链接"直达：#/pages/index?code=XXXXXX&name=昵称&pid=成员ID
+        // 预填邀请码和昵称（存过昵称时），用户确认后加入；带 pid 时以该成员身份重连
+        if (options && options.code) {
+            // 标记本页由邀请链接打开：加入成功后用 redirectTo 替换本页，
+            // 避免"返回首页时恢复带参数的 URL 再次自动加入、弹回房间"
+            this._cameFromLink = true;
+            this._linkPid = options.pid || null;
+            this.joinCode = String(options.code).trim().toUpperCase();
+            const linkName = options.name ? String(options.name).trim() : "";
+            if (linkName) {
+                this.playerNickname = linkName;
+            } else {
+                const savedNickname = uni.getStorageSync("currentPlayerName");
+                if (savedNickname) {
+                    this.playerNickname = savedNickname;
+                }
+            }
+            this.showModal = true;
+
+            // 链接同时携带昵称时（测试/直达邀请），自动加入房间
+            // 每个页面实例只自动加入一次，避免"返回首页后被 URL 参数再次拉回房间"
+            if (linkName && !this._autoJoined) {
+                this._autoJoined = true;
+                setTimeout(() => {
+                    this.confirmJoin();
+                }, 500);
+            }
+        }
     },
 
     onShow() {
         this.loadRecentRooms();
+        // 从房间返回时清理遗留的加入弹窗（加入成功时未关闭）
+        // 首次 onShow 跳过，避免把邀请链接预填的弹窗清掉
+        if (this._shownOnce && this.showModal && !this.isJoining) {
+            this.hideModal();
+        }
+        this._shownOnce = true;
     },
 
     onUnload() {
@@ -244,7 +292,13 @@ export default {
                 if (data && data.room) {
                     uni.setStorageSync("currentRoom", data.room);
                     this.recentRooms = saveRecentRoom(data.room);
-                    uni.navigateTo({ url: "/pages/room/room" });
+                    const navUrl =
+                        "/pages/room?code=" + data.room.inviteCode;
+                    if (this._cameFromLink) {
+                        uni.redirectTo({ url: navUrl });
+                    } else {
+                        uni.navigateTo({ url: navUrl });
+                    }
                 } else {
                     uni.showToast({ title: "加入失败，请重试", icon: "none" });
                 }
@@ -257,7 +311,7 @@ export default {
                 if (data && data.room) {
                     uni.setStorageSync("currentRoom", data.room);
                     this.recentRooms = saveRecentRoom(data.room);
-                    uni.navigateTo({ url: "/pages/room/room" });
+                    uni.navigateTo({ url: "/pages/room" });
                 }
             });
 
@@ -282,8 +336,16 @@ export default {
 
                 if (data && data.room) {
                     uni.setStorageSync("currentRoom", data.room);
+                    if (data.yourId) {
+                        savePlayerIdentity(
+                            data.room.inviteCode,
+                            data.yourId,
+                        );
+                    }
                     this.recentRooms = saveRecentRoom(data.room);
-                    uni.navigateTo({ url: "/pages/room/room" });
+                    uni.navigateTo({
+                        url: "/pages/room?code=" + data.room.inviteCode,
+                    });
                 } else {
                     uni.showToast({ title: "创建失败，请重试", icon: "none" });
                 }
@@ -296,13 +358,33 @@ export default {
 
                 if (data && data.room) {
                     uni.setStorageSync("currentRoom", data.room);
-                    // 保存当前玩家名称
+                    // 以服务器记录的成员昵称为准（重连接管离线身份时可能不同）
+                    const me = (data.room.players || []).find(
+                        (p) => p.id === data.yourId,
+                    );
+                    // 保存身份（服务器分配的成员 id + 昵称），重连时防冒名
+                    if (data.yourId) {
+                        savePlayerIdentity(
+                            data.room.inviteCode,
+                            data.yourId,
+                            me ? me.name : "",
+                        );
+                    }
                     uni.setStorageSync(
                         "currentPlayerName",
-                        this.playerNickname.trim(),
+                        me ? me.name : this.playerNickname.trim(),
                     );
                     this.recentRooms = saveRecentRoom(data.room);
-                    uni.navigateTo({ url: "/pages/room/room" });
+                    this.hideModal();
+                    // 邀请链接打开的页面：用 redirectTo 替换首页，
+                    // 返回时不再恢复带参数的首页 URL（否则会被再次自动加入弹回房间）
+                    const navUrl =
+                        "/pages/room?code=" + data.room.inviteCode;
+                    if (this._cameFromLink) {
+                        uni.redirectTo({ url: navUrl });
+                    } else {
+                        uni.navigateTo({ url: navUrl });
+                    }
                 } else {
                     uni.showToast({ title: "加入失败，请重试", icon: "none" });
                 }
@@ -314,15 +396,16 @@ export default {
                 uni.hideLoading();
 
                 if (data && data.message) {
-                    // 先关闭弹窗，再显示错误提示
-                    this.hideModal();
-                    setTimeout(() => {
+                    // 加入弹窗还开着时，错误显示在弹窗内方便直接改昵称重试
+                    if (this.showModal) {
+                        this.joinError = data.message;
+                    } else {
                         uni.showToast({
                             title: data.message,
                             icon: "none",
                             duration: 2500,
                         });
-                    }, 100);
+                    }
                 }
             });
         },
@@ -352,7 +435,7 @@ export default {
 
         createRoom() {
             uni.navigateTo({
-                url: "/pages/room/create/create",
+                url: "/pages/create",
             });
         },
 
@@ -360,12 +443,14 @@ export default {
             this.showModal = true;
             this.joinCode = "";
             this.playerNickname = "";
+            this.joinError = "";
         },
 
         hideModal() {
             this.showModal = false;
             this.joinCode = "";
             this.playerNickname = "";
+            this.joinError = "";
         },
 
         onCodeInput(e) {
@@ -385,26 +470,27 @@ export default {
         confirmJoin() {
             const code = this.joinCode.trim().toUpperCase();
             const nickname = this.playerNickname.trim();
+            this.joinError = "";
 
-            // 验证邀请码
+            // 验证邀请码（错误显示在弹窗内，避免被弹窗遮挡）
             if (!code) {
-                uni.showToast({ title: "请输入邀请码", icon: "none" });
+                this.joinError = "请输入邀请码";
                 return;
             }
 
             if (code.length !== 6) {
-                uni.showToast({ title: "邀请码必须是6位", icon: "none" });
+                this.joinError = "邀请码必须是6位";
                 return;
             }
 
             // 验证昵称
             if (!nickname) {
-                uni.showToast({ title: "请输入你的昵称", icon: "none" });
+                this.joinError = "请输入你的昵称";
                 return;
             }
 
             if (nickname.length < 2) {
-                uni.showToast({ title: "昵称至少2个字符", icon: "none" });
+                this.joinError = "昵称至少2个字符";
                 return;
             }
 
@@ -416,6 +502,18 @@ export default {
                 inviteCode: code,
                 playerName: nickname,
             });
+
+            // 携带已有身份（服务器分配的成员 id），防冒名 + 支持断线重连
+            // 仅当身份记录的昵称与本次输入一致时才携带（否则视为新人加入）
+            const identity = this._linkPid
+                ? { playerId: this._linkPid }
+                : getPlayerIdentity(code);
+            const playerId =
+                identity &&
+                identity.playerId &&
+                (!identity.name || identity.name === nickname)
+                    ? identity.playerId
+                    : null;
 
             // 运行时检测是否在 Cordova 环境
             const isEmbeddedRuntime = socketService.isEmbeddedRuntime();
@@ -433,31 +531,41 @@ export default {
             // 延迟执行（Cordova 环境需要等待 Node.js 服务器启动）
             setTimeout(() => {
                 console.log("开始连接 WebSocket...");
-                socketService
-                    .connect()
-                    .then(() => {
-                        console.log("WebSocket 连接成功，发送加入房间消息");
-                        socketService.send({
-                            type: "joinRoom",
-                            data: {
-                                inviteCode: code,
-                                playerName: nickname,
-                            },
-                        });
-                    })
-                    .catch((err) => {
-                        console.error("连接服务器失败:", err);
-                        this.isJoining = false;
-                        uni.hideLoading();
-                        this.hideModal();
-                        setTimeout(() => {
-                            uni.showToast({
-                                title: "无法连接到服务器，请稍后重试",
-                                icon: "none",
-                                duration: 2000,
-                            });
-                        }, 100);
+                const sendJoin = () => {
+                    console.log("WebSocket 连接成功，发送加入房间消息");
+                    socketService.send({
+                        type: "joinRoom",
+                        data: {
+                            inviteCode: code,
+                            playerName: nickname,
+                            playerId: playerId || undefined,
+                        },
                     });
+                };
+                // 预连接可能偶发断开导致本次 connect 被拒，失败时自动重试
+                const attemptConnect = (attempt = 0) => {
+                    socketService
+                        .connect()
+                        .then(sendJoin)
+                        .catch((err) => {
+                            console.error("连接服务器失败:", attempt, err);
+                            if (attempt < 3) {
+                                setTimeout(() => attemptConnect(attempt + 1), 1200);
+                                return;
+                            }
+                            this.isJoining = false;
+                            uni.hideLoading();
+                            this.hideModal();
+                            setTimeout(() => {
+                                uni.showToast({
+                                    title: "无法连接到服务器，请稍后重试",
+                                    icon: "none",
+                                    duration: 2000,
+                                });
+                            }, 100);
+                        });
+                };
+                attemptConnect();
 
                 // 设置超时处理
                 setTimeout(() => {
@@ -478,12 +586,23 @@ export default {
             }, delay);
         },
 
+        // 最近房间快照判断是否满人（指示用，最终以服务器为准）
+        isRoomFull(room) {
+            if (!room || !room.players) return false;
+            const real = room.players.filter((p) => !p.isBot).length;
+            return real >= (room.playerCount || 2);
+        },
+
         joinRoomById(e) {
             const room = e.currentTarget.dataset.room;
             console.log("点击房间卡片:", room);
 
-            uni.setStorageSync("currentRoom", room);
-            uni.navigateTo({ url: "/pages/room/room" });
+            // 走真实的加入流程：预填邀请码和昵称，确认后重新连接服务器加入
+            // （旧实现只写缓存直接进页面，实际并未连接服务器，看到的只是快照）
+            this.joinCode = room.inviteCode || "";
+            const savedNickname = uni.getStorageSync("currentPlayerName");
+            this.playerNickname = savedNickname || "";
+            this.showModal = true;
         },
 
         deleteRoom(e) {
@@ -512,7 +631,7 @@ export default {
         },
 
         goToServer() {
-            uni.navigateTo({ url: "/pages/server/server" });
+            uni.navigateTo({ url: "/pages/server" });
         },
     },
 };
@@ -1002,6 +1121,23 @@ export default {
     font-size: 22rpx;
     color: #ad8b00;
     margin-top: 10rpx;
+}
+
+.join-error {
+    display: block;
+    font-size: 24rpx;
+    color: #ff4d4f;
+    margin-top: 16rpx;
+    text-align: center;
+}
+
+.full-badge {
+    font-size: 20rpx;
+    color: #fff;
+    background: #ffa940;
+    border-radius: 6rpx;
+    padding: 2rpx 10rpx;
+    margin-left: 10rpx;
 }
 
 .modal-footer {

@@ -1,4 +1,5 @@
 const DEFAULT_SERVER_URL = "ws://localhost:19721";
+const CUSTOM_SERVER_KEY = "customServerUrl";
 
 class SocketService {
   constructor() {
@@ -40,11 +41,65 @@ class SocketService {
   }
 
   /**
+   * 归一化服务器地址：允许输入 http(s)://、ws(s):// 或裸 host:port
+   */
+  normalizeServerUrl(url) {
+    let value = String(url || "").trim();
+    if (!value) {
+      return null;
+    }
+    if (/^https:\/\//i.test(value)) {
+      value = `wss://${value.slice(8)}`;
+    } else if (/^http:\/\//i.test(value)) {
+      value = `ws://${value.slice(7)}`;
+    } else if (!/^(ws|wss):\/\//i.test(value)) {
+      value = `ws://${value}`;
+    }
+    return value.replace(/\/+$/, "");
+  }
+
+  /**
+   * 读取本地存储的自定义服务器地址（APP 连接远程服务器用）
+   */
+  getCustomServerUrl() {
+    if (typeof uni === "undefined" || !uni.getStorageSync) {
+      return null;
+    }
+    const stored = uni.getStorageSync(CUSTOM_SERVER_KEY);
+    if (!stored || typeof stored !== "string") {
+      return null;
+    }
+    return this.normalizeServerUrl(stored);
+  }
+
+  /**
+   * 设置/清除自定义服务器地址，并立即更新连接地址
+   */
+  setCustomServerUrl(url) {
+    if (typeof uni === "undefined" || !uni.setStorageSync) {
+      return;
+    }
+    if (url && String(url).trim()) {
+      uni.setStorageSync(CUSTOM_SERVER_KEY, String(url).trim());
+      this.setServerUrl(this.normalizeServerUrl(url));
+    } else {
+      uni.removeStorageSync(CUSTOM_SERVER_KEY);
+      this.serverUrl = this.autoDetectServerUrl();
+      console.log("已清除自定义服务器地址，恢复为:", this.serverUrl);
+    }
+  }
+
+  /**
    * 自动检测服务器地址
-   * 在 H5 模式下，使用当前页面的 host
-   * 在 Cordova/Android 模式下，使用 localhost
+   * 优先级：自定义地址 > 页面 host（H5）> 本机默认地址（APP 内嵌）
    */
   autoDetectServerUrl() {
+    const custom = this.getCustomServerUrl();
+    if (custom) {
+      console.log("使用自定义服务器地址:", custom);
+      return custom;
+    }
+
     if (this.isEmbeddedRuntime()) {
       console.log("检测到嵌入式运行环境，使用本地服务器:", DEFAULT_SERVER_URL);
       return DEFAULT_SERVER_URL;
@@ -74,9 +129,11 @@ class SocketService {
   }
 
   connect(customUrl) {
-    const requestedUrl = customUrl || this.serverUrl;
+    const customUrlFromStorage = this.getCustomServerUrl();
+    const requestedUrl =
+      customUrl || customUrlFromStorage || this.serverUrl;
     const serverUrl =
-      this.isEmbeddedRuntime() && !customUrl
+      this.isEmbeddedRuntime() && !customUrl && !customUrlFromStorage
         ? DEFAULT_SERVER_URL
         : requestedUrl;
 
@@ -99,14 +156,18 @@ class SocketService {
 
     if (this.isConnecting) {
       if (typeof window !== "undefined" && window.debugLog) {
-        window.debugLog("✗ 正在连接中");
+        window.debugLog("✗ 正在连接中，复用进行中的连接");
       }
-      return Promise.reject(new Error("Connection already in progress"));
+      // 并发调用共享同一个连接中的 Promise（避免预连接与自动加入竞态互相拒绝）
+      return (
+        this._connectingPromise ||
+        Promise.reject(new Error("Connection already in progress"))
+      );
     }
 
     this.isConnecting = true;
 
-    return new Promise((resolve, reject) => {
+    const connecting = new Promise((resolve, reject) => {
       let settled = false;
 
       const isEmbeddedRuntime = this.isEmbeddedRuntime();
@@ -260,6 +321,15 @@ class SocketService {
 
       attemptConnection();
     });
+
+    this._connectingPromise = connecting;
+    const clearConnecting = () => {
+      if (this._connectingPromise === connecting) {
+        this._connectingPromise = null;
+      }
+    };
+    connecting.then(clearConnecting, clearConnecting);
+    return connecting;
   }
 
   autoReconnect() {

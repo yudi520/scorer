@@ -1,6 +1,7 @@
 const RECENT_ROOMS_KEY = 'recentRooms';
 const CURRENT_ROOM_KEY = 'currentRoom';
 const CURRENT_PLAYER_NAME_KEY = 'currentPlayerName';
+const PLAYER_IDENTITY_KEY = 'playerIdentity';
 
 function getRecentRooms() {
   return uni.getStorageSync(RECENT_ROOMS_KEY) || [];
@@ -39,13 +40,42 @@ function clearCurrentRoom() {
   uni.removeStorageSync(CURRENT_PLAYER_NAME_KEY);
 }
 
+/**
+ * 玩家身份（房间邀请码 → { playerId, name }）
+ * 加入/重连时：昵称与身份记录一致才携带 playerId，
+ * 服务器据此识别"我是我"，防止昵称冒名
+ */
+function savePlayerIdentity(inviteCode, playerId, name) {
+  if (!inviteCode || !playerId) return;
+  const map = uni.getStorageSync(PLAYER_IDENTITY_KEY) || {};
+  map[inviteCode] = { playerId, name: name || "" };
+  uni.setStorageSync(PLAYER_IDENTITY_KEY, map);
+}
+
+function getPlayerIdentity(inviteCode) {
+  if (!inviteCode) return null;
+  const map = uni.getStorageSync(PLAYER_IDENTITY_KEY) || {};
+  return map[inviteCode] || null;
+}
+
+function removePlayerIdentity(inviteCode) {
+  if (!inviteCode) return;
+  const map = uni.getStorageSync(PLAYER_IDENTITY_KEY) || {};
+  delete map[inviteCode];
+  uni.setStorageSync(PLAYER_IDENTITY_KEY, map);
+}
+
 export {
   RECENT_ROOMS_KEY,
   CURRENT_ROOM_KEY,
   CURRENT_PLAYER_NAME_KEY,
+  PLAYER_IDENTITY_KEY,
   getRecentRooms,
   saveRecentRoom,
   removeRecentRoom,
   updateStoredRoom,
   clearCurrentRoom,
+  savePlayerIdentity,
+  getPlayerIdentity,
+  removePlayerIdentity,
 };

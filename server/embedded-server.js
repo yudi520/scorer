@@ -22,6 +22,10 @@ class EmbeddedServer {
     this.wsServer = null;
     this.port = process.env.PORT ? parseInt(process.env.PORT, 10) : 19721;
     this.rooms = new Map();
+    // 房间 → 已连接的客户端（用于按房间定向广播与在线判定）
+    this.roomClients = new Map();
+    // 无人在线房间的自动清除定时器
+    this.roomGCTimers = new Map();
     this.staticRoot = this.resolveStaticRoot();
   }
 
@@ -197,8 +201,10 @@ class EmbeddedServer {
    * 提供静态文件服务
    */
   serveStaticFile(req, res) {
+    // 剥离查询串（如 /?back=1），只保留路径部分
+    const urlPath = (req.url || "/").split("?")[0];
     // 请求根路径返回 index.html
-    let filePath = req.url === "/" ? "/index.html" : req.url;
+    let filePath = urlPath === "/" ? "/index.html" : urlPath;
 
     // 安全检查：防止路径遍历攻击
     const safePath = path.normalize(filePath).replace(/^(\.\.[\/\\])+/g, "");
@@ -228,6 +234,10 @@ class EmbeddedServer {
         "Content-Type",
         contentTypes[ext] || "application/octet-stream",
       );
+      // HTML 不缓存，确保发布新版后浏览器立即拿到最新构建
+      if (ext === ".html") {
+        res.setHeader("Cache-Control", "no-cache, no-store, must-revalidate");
+      }
       res.writeHead(200);
       res.end(data);
     });
@@ -268,7 +278,31 @@ class EmbeddedServer {
   }
 
   /**
-   * 处理客户端消息
+   * 将客户端绑定到房间（定向广播与在线判定用）
+   */
+  bindClientToRoom(ws, roomId, playerId) {
+    // 有人加入时取消房间的自动清除
+    if (this.roomGCTimers.has(roomId)) {
+      clearTimeout(this.roomGCTimers.get(roomId));
+      this.roomGCTimers.delete(roomId);
+    }
+
+    ws.roomId = roomId;
+    ws.playerId = playerId;
+    if (!this.roomClients.has(roomId)) {
+      this.roomClients.set(roomId, new Set());
+    }
+    // 同一浏览器重复连接时，清理同房间的旧连接
+    for (const client of this.roomClients.get(roomId)) {
+      if (client.playerId === playerId && client !== ws) {
+        this.roomClients.get(roomId).delete(client);
+      }
+    }
+    this.roomClients.get(roomId).add(ws);
+  }
+
+  /**
+   * 将客户端从房间解绑
    */
   handleMessage(ws, message) {
     const { type, data } = message;
@@ -280,6 +314,10 @@ class EmbeddedServer {
 
       case "joinRoom":
         this.joinRoom(ws, data);
+        break;
+
+      case "leaveRoom":
+        this.leaveRoom(ws);
         break;
 
       case "addFund":
@@ -349,12 +387,13 @@ class EmbeddedServer {
     };
 
     this.rooms.set(room.id, room);
+    this.bindClientToRoom(ws, room.id, creatorId);
 
     // 只发送给创建者（不需要广播，因为只有创建者在房间里）
     ws.send(
       JSON.stringify({
         type: "roomCreated",
-        data: { room },
+        data: { room, yourId: creatorId },
       }),
     );
 
@@ -365,9 +404,12 @@ class EmbeddedServer {
 
   /**
    * 加入房间
+   * 身份规则：
+   * - 携带 playerId 且能匹配成员 → 老成员重连（同一身份）
+   * - 昵称与已有成员重复（无论在线离线）→ 拒绝，防止冒名
    */
   joinRoom(ws, data) {
-    const { inviteCode, playerName } = data;
+    const { inviteCode, playerName, playerId } = data;
 
     const room = Array.from(this.rooms.values()).find(
       (r) => r.inviteCode === inviteCode,
@@ -394,14 +436,49 @@ class EmbeddedServer {
       return;
     }
 
-    // 检查玩家是否已存在
-    const existingPlayer = room.players.find((p) => p.name === playerName);
-    if (existingPlayer) {
-      // 已存在，直接发送房间信息
+    // 同一连接同时只在一个房间：加入新房间前先离开旧房间
+    if (ws.roomId && ws.roomId !== room.id) {
+      const prevRoom = this.rooms.get(ws.roomId);
+      const prevMember =
+        prevRoom && prevRoom.players.find((p) => p.id === ws.playerId);
+      if (prevRoom && prevMember) {
+        this.removeMember(prevRoom, prevMember);
+        this.scheduleRoomGC(prevRoom.id);
+        console.log(
+          `${prevMember.name} 加入新房间，已从 ${prevRoom.name} 移除`,
+        );
+      }
+    }
+
+    // 同一身份重连（携带 playerId）
+    if (playerId) {
+      const ownMember = room.players.find((p) => p.id === playerId);
+      if (ownMember) {
+        this.bindClientToRoom(ws, room.id, ownMember.id);
+        ws.send(
+          JSON.stringify({
+            type: "roomJoined",
+            data: { room, yourId: ownMember.id },
+          }),
+        );
+        console.log(
+          `成员重连: ${ownMember.name} 回到房间 ${room.name} (${room.inviteCode})`,
+        );
+        return;
+      }
+    }
+
+    // 昵称占用检查：已有同名成员一律拒绝（防止冒名控制他人）
+    const sameNameMember = room.players.find(
+      (p) => p.name === playerName && !p.isBot,
+    );
+    if (sameNameMember) {
       ws.send(
         JSON.stringify({
-          type: "roomJoined",
-          data: { room },
+          type: "error",
+          data: {
+            message: `昵称「${playerName}」已有人在用，请换一个昵称`,
+          },
         }),
       );
       return;
@@ -429,16 +506,17 @@ class EmbeddedServer {
     };
 
     room.players.push(newPlayer);
+    this.bindClientToRoom(ws, room.id, newPlayer.id);
 
     // 先发送给新玩家
     ws.send(
       JSON.stringify({
         type: "roomJoined",
-        data: { room },
+        data: { room, yourId: newPlayer.id },
       }),
     );
 
-    // 广播给房间所有人（包括新玩家），通知有新玩家加入
+    // 广播给房间内其他玩家，通知有新玩家加入
     this.broadcastToRoom(room.id, {
       type: "playerJoined",
       data: { room, player: newPlayer },
@@ -732,8 +810,10 @@ class EmbeddedServer {
    */
   broadcastToRoom(roomId, message) {
     const msg = JSON.stringify(message);
+    const clients = this.roomClients.get(roomId);
+    if (!clients) return;
 
-    this.wsServer.clients.forEach((client) => {
+    clients.forEach((client) => {
       if (client.readyState === WebSocket.OPEN) {
         client.send(msg);
       }
@@ -741,10 +821,100 @@ class EmbeddedServer {
   }
 
   /**
-   * 处理客户端断开
+   * 将客户端从房间解绑
+   */
+  unbindClient(ws) {
+    if (!ws.roomId) return;
+    const clients = this.roomClients.get(ws.roomId);
+    if (clients) {
+      clients.delete(ws);
+      if (clients.size === 0) {
+        this.roomClients.delete(ws.roomId);
+      }
+    }
+  }
+
+  /**
+   * 无人在线的房间 10 分钟后自动清除（防止房间与邀请码被永久占用）
+   */
+  scheduleRoomGC(roomId) {
+    const clients = this.roomClients.get(roomId);
+    if (clients && clients.size > 0) return;
+    if (this.roomGCTimers.has(roomId)) return;
+
+    const timer = setTimeout(() => {
+      this.roomGCTimers.delete(roomId);
+      const clientsNow = this.roomClients.get(roomId);
+      const room = this.rooms.get(roomId);
+      if (room && (!clientsNow || clientsNow.size === 0)) {
+        this.rooms.delete(roomId);
+        this.roomClients.delete(roomId);
+        console.log(
+          `房间 ${room.name} (${room.inviteCode}) 无人在线超过10分钟，已自动清除`,
+        );
+      }
+    }, 10 * 60 * 1000);
+    this.roomGCTimers.set(roomId, timer);
+  }
+
+  /**
+   * 从房间移除成员并广播（退出/断开时释放座位）
+   */
+  removeMember(room, member) {
+    room.players = room.players.filter((p) => p.id !== member.id);
+
+    // 房主离开时把房主身份移交给最早加入的剩余玩家
+    if (member.isCreator) {
+      const nextOwner = room.players
+        .filter((p) => !p.isBot)
+        .sort((a, b) => a.joinedAt - b.joinedAt)[0];
+      if (nextOwner) {
+        nextOwner.isCreator = true;
+        console.log(`房主已离开，房主身份移交给 ${nextOwner.name}`);
+      }
+    }
+
+    this.broadcastToRoom(room.id, {
+      type: "playerLeft",
+      data: { room, player: member },
+    });
+  }
+
+  /**
+   * 处理客户端断开：非房主成员断开即释放座位；房主身份保留供重连
    */
   handleDisconnect(ws) {
-    // 可以在这里处理断开逻辑，比如标记玩家离线
+    this.unbindClient(ws);
+
+    if (ws.roomId && ws.playerId) {
+      const room = this.rooms.get(ws.roomId);
+      const member = room && room.players.find((p) => p.id === ws.playerId);
+      if (room && member && !member.isCreator) {
+        this.removeMember(room, member);
+        console.log(`成员 ${member.name} 断开连接，已释放座位`);
+      }
+      this.scheduleRoomGC(ws.roomId);
+    }
+  }
+
+  /**
+   * 主动退出房间
+   */
+  leaveRoom(ws) {
+    if (!ws.roomId || !ws.playerId) {
+      this.unbindClient(ws);
+      return;
+    }
+
+    const room = this.rooms.get(ws.roomId);
+    const member = room && room.players.find((p) => p.id === ws.playerId);
+    this.unbindClient(ws);
+
+    if (room && member) {
+      this.removeMember(room, member);
+      console.log(`成员 ${member.name} 退出房间 ${room.name}`);
+      this.scheduleRoomGC(room.id);
+    }
   }
 
   /**

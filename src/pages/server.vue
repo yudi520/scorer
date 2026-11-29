@@ -13,12 +13,35 @@
         </text>
       </view>
 
+      <view class="remote-card">
+        <text class="remote-title">🌍 连接远程服务器</text>
+        <text class="remote-hint">
+          填写已部署服务器的地址（如 http://1.2.3.4:19721），即可加入远程房间与网页端玩家互通；不填则使用本机内嵌服务器。
+        </text>
+        <input
+          class="remote-input"
+          placeholder="http://服务器IP:19721"
+          v-model="remoteServerUrl"
+        />
+        <view class="remote-actions">
+          <button class="remote-btn primary" @tap="saveRemoteServer">
+            保存
+          </button>
+          <button
+            class="remote-btn secondary"
+            @tap="clearRemoteServer"
+            v-if="remoteServerUrl"
+          >
+            恢复默认
+          </button>
+        </view>
+        <text class="remote-current" v-if="effectiveServerUrl">
+          下次连接使用：{{ effectiveServerUrl }}
+        </text>
+      </view>
+
       <view class="info-section" v-if="serverInfo">
         <text class="section-title">📱 分享给其他人</text>
-
-        <view class="qr-container">
-          <canvas canvas-id="qrcode" class="qr-canvas"></canvas>
-        </view>
 
         <view class="url-box">
           <text class="url-text">{{ serverInfo.lanUrl }}</text>
@@ -27,8 +50,8 @@
 
         <view class="steps">
           <text class="step-title">使用步骤：</text>
-          <text class="step-item">1. 其他人用浏览器扫描上方二维码</text>
-          <text class="step-item">2. 或手动输入网址：{{ serverInfo.lanUrl }}</text>
+          <text class="step-item">1. 把上方网址发给别人（或复制邀请链接）</text>
+          <text class="step-item">2. 对方用浏览器打开网址</text>
           <text class="step-item">3. 在网页上输入昵称即可加入</text>
         </view>
       </view>
@@ -52,23 +75,43 @@ export default {
   data() {
     return {
       serverRunning: false,
-      serverInfo: null
+      serverInfo: null,
+      remoteServerUrl: '',
+      effectiveServerUrl: ''
     };
   },
 
   onLoad() {
+    const saved = uni.getStorageSync('customServerUrl');
+    if (saved) {
+      this.remoteServerUrl = saved;
+    }
+    this.effectiveServerUrl = socketService.serverUrl || '';
     this.checkServerStatus();
   },
 
   methods: {
     checkServerStatus() {
+      // APP 内嵌运行时：优先使用启动时推送的服务器信息
+      if (typeof window !== 'undefined' && window.nodejsServerInfo) {
+        this.serverRunning = true;
+        this.serverInfo = window.nodejsServerInfo;
+        return;
+      }
+      if (socketService.isEmbeddedRuntime()) {
+        // 内嵌服务器可能还在启动中，监听就绪事件
+        document.addEventListener('nodejs-server-ready', (event) => {
+          this.serverRunning = true;
+          this.serverInfo = event.detail || null;
+        }, { once: true });
+        return;
+      }
       // 检查服务器状态
       uni.request({
         url: 'http://localhost:8080/api/server-info',
         success: (res) => {
           this.serverRunning = true;
           this.serverInfo = res.data;
-          this.generateQRCode();
         },
         fail: () => {
           this.serverRunning = false;
@@ -89,7 +132,6 @@ export default {
           window.nodejs.channel.on('server-started', (info) => {
             console.log('服务器启动成功:', info);
             this.serverInfo = info;
-            this.generateQRCode();
           });
         }, (err) => {
           console.error('启动失败:', err);
@@ -121,21 +163,26 @@ export default {
         url: 'http://localhost:8080/api/server-info',
         success: (res) => {
           this.serverInfo = res.data;
-          this.generateQRCode();
         }
       });
     },
 
-    generateQRCode() {
-      if (!this.serverInfo) return;
+    saveRemoteServer() {
+      const value = (this.remoteServerUrl || '').trim();
+      if (!value) {
+        uni.showToast({ title: '请输入服务器地址', icon: 'none' });
+        return;
+      }
+      socketService.setCustomServerUrl(value);
+      this.effectiveServerUrl = socketService.serverUrl || '';
+      uni.showToast({ title: '已保存，下次连接生效', icon: 'success' });
+    },
 
-      // 使用 uQRCode 生成二维码
-      // #ifdef APP-PLUS || H5
-      const QRCode = require('@dcloudio/qrcode');
-      QRCode.draw(this.serverInfo.lanUrl, 'qrcode', {
-        size: 200
-      });
-      // #endif
+    clearRemoteServer() {
+      socketService.setCustomServerUrl(null);
+      this.remoteServerUrl = '';
+      this.effectiveServerUrl = socketService.serverUrl || '';
+      uni.showToast({ title: '已恢复默认服务器', icon: 'success' });
     },
 
     copyUrl() {
@@ -148,7 +195,7 @@ export default {
     },
 
     goToHome() {
-      uni.reLaunch({ url: '/pages/index/index' });
+      uni.reLaunch({ url: '/pages/index' });
     }
   }
 };
@@ -210,6 +257,75 @@ export default {
   color: #333;
 }
 
+.remote-card {
+  background: #fff;
+  border-radius: 20rpx;
+  padding: 40rpx;
+  margin-bottom: 30rpx;
+}
+
+.remote-title {
+  display: block;
+  font-size: 32rpx;
+  font-weight: bold;
+  color: #333;
+  margin-bottom: 15rpx;
+}
+
+.remote-hint {
+  display: block;
+  font-size: 24rpx;
+  color: #999;
+  line-height: 38rpx;
+  margin-bottom: 20rpx;
+}
+
+.remote-input {
+  width: 100%;
+  height: 80rpx;
+  background: #f5f6fa;
+  border-radius: 12rpx;
+  padding: 0 25rpx;
+  font-size: 26rpx;
+  color: #333;
+  margin-bottom: 20rpx;
+  box-sizing: border-box;
+}
+
+.remote-actions {
+  display: flex;
+  gap: 15rpx;
+}
+
+.remote-btn {
+  flex: 1;
+  height: 75rpx;
+  line-height: 75rpx;
+  border-radius: 12rpx;
+  font-size: 28rpx;
+  font-weight: bold;
+  border: none;
+  padding: 0;
+}
+
+.remote-btn.primary {
+  background: #667eea;
+  color: #fff;
+}
+
+.remote-btn.secondary {
+  background: #f0f2ff;
+  color: #667eea;
+}
+
+.remote-current {
+  display: block;
+  font-size: 24rpx;
+  color: #52c41a;
+  margin-top: 15rpx;
+  word-break: break-all;
+}
+
 .info-section {
   background: #fff;
   border-radius: 20rpx;
@@ -224,17 +340,6 @@ export default {
   color: #333;
   margin-bottom: 30rpx;
   text-align: center;
-}
-
-.qr-container {
-  display: flex;
-  justify-content: center;
-  margin-bottom: 30rpx;
-}
-
-.qr-canvas {
-  width: 400rpx;
-  height: 400rpx;
 }
 
 .url-box {

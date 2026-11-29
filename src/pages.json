@@ -1,7 +1,7 @@
 {
   "pages": [
     {
-      "path": "pages/index/index",
+      "path": "pages/index",
       "style": {
         "navigationStyle": "custom",
         "navigationBarTitleText": "计分器",
@@ -10,7 +10,7 @@
       }
     },
     {
-      "path": "pages/server/server",
+      "path": "pages/server",
       "style": {
         "navigationBarTitleText": "服务器",
         "navigationBarBackgroundColor": "#667eea",
@@ -18,7 +18,7 @@
       }
     },
     {
-      "path": "pages/room/create/create",
+      "path": "pages/create",
       "style": {
         "navigationBarTitleText": "创建房间",
         "navigationBarBackgroundColor": "#1890ff",
@@ -26,7 +26,7 @@
       }
     },
     {
-      "path": "pages/room/room",
+      "path": "pages/room",
       "style": {
         "navigationStyle": "custom",
         "navigationBarTitleText": "房间",
@@ -35,7 +35,7 @@
       }
     },
     {
-      "path": "pages/fund/fund",
+      "path": "pages/fund",
       "style": {
         "navigationBarTitleText": "资金管理",
         "navigationBarBackgroundColor": "#1890ff",
@@ -43,7 +43,7 @@
       }
     },
     {
-      "path": "pages/tea/tea",
+      "path": "pages/tea",
       "style": {
         "navigationBarTitleText": "茶水费用",
         "navigationBarBackgroundColor": "#1890ff",
@@ -51,7 +51,7 @@
       }
     },
     {
-      "path": "pages/settle/settle",
+      "path": "pages/settle",
       "style": {
         "navigationBarTitleText": "结算",
         "navigationBarBackgroundColor": "#1890ff",

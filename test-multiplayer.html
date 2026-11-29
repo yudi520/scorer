@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>计分器 - 多玩家测试开台</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: "Microsoft YaHei", -apple-system, sans-serif;
+    background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+    min-height: 100vh;
+    padding: 40px 20px;
+  }
+  .card {
+    max-width: 640px;
+    margin: 0 auto 20px;
+    background: #fff;
+    border-radius: 16px;
+    padding: 28px;
+    box-shadow: 0 10px 30px rgba(0,0,0,.15);
+  }
+  h1 { font-size: 22px; margin-bottom: 6px; }
+  .sub { color: #888; font-size: 13px; margin-bottom: 20px; }
+  label { display: block; font-size: 13px; color: #555; margin: 14px 0 6px; }
+  input {
+    width: 100%; height: 42px; border: 1px solid #d9d9d9; border-radius: 8px;
+    padding: 0 12px; font-size: 14px; outline: none;
+  }
+  input:focus { border-color: #667eea; }
+  .row { display: flex; gap: 12px; }
+  .row > div { flex: 1; }
+  button {
+    border: none; border-radius: 8px; cursor: pointer;
+    font-size: 15px; font-weight: bold; padding: 12px 20px;
+    transition: opacity .2s;
+  }
+  button:hover { opacity: .85; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  .primary { width: 100%; background: #667eea; color: #fff; margin-top: 20px; }
+  .player-btn { background: #f0f2ff; color: #667eea; margin: 6px 6px 0 0; font-size: 14px; padding: 10px 16px; }
+  .player-btn.host { background: #667eea; color: #fff; }
+  .open-all { background: #52c41a; color: #fff; margin-top: 12px; width: 100%; }
+  .result { margin-top: 20px; border-top: 1px dashed #eee; padding-top: 20px; display: none; }
+  .code-badge {
+    display: inline-block; background: #fff7e6; border: 1px dashed #ffa940;
+    color: #fa8c16; font-size: 28px; font-weight: bold; letter-spacing: 6px;
+    padding: 8px 20px; border-radius: 10px;
+  }
+  .link-box {
+    background: #f5f6fa; border-radius: 8px; padding: 10px 12px;
+    font-size: 12px; color: #666; word-break: break-all; margin-top: 12px;
+  }
+  .tips { font-size: 13px; color: #666; line-height: 24px; }
+  .tips b { color: #333; }
+  .status { font-size: 13px; margin-top: 10px; }
+  .ok { color: #52c41a; }
+  .err { color: #ff4d4f; }
+  .copy { background: #eee; color: #555; font-size: 12px; padding: 4px 10px; margin-left: 8px; }
+</style>
+</head>
+<body>
+
+<div class="card">
+  <h1>🧪 多玩家测试开台</h1>
+  <div class="sub">开一桌测试房，然后一键打开多个"玩家窗口"，模拟多人同时在线</div>
+
+  <label>服务器地址（本机默认即可）</label>
+  <input id="serverBase" value="http://127.0.0.1:19721" />
+
+  <div class="row">
+    <div>
+      <label>房间名</label>
+      <input id="roomName" value="测试房" />
+    </div>
+    <div>
+      <label>初始资金</label>
+      <input id="initialFund" type="number" value="100" />
+    </div>
+    <div>
+      <label>房间人数上限</label>
+      <input id="playerCount" type="number" value="4" min="2" />
+    </div>
+  </div>
+
+  <button class="primary" id="createBtn" onclick="createRoom()">🎲 创建测试房间</button>
+  <div class="status" id="status"></div>
+
+  <div class="result" id="result">
+    <label>邀请码（发给朋友 / 输入加入）</label>
+    <span class="code-badge" id="inviteCode">------</span>
+    <button class="copy" onclick="copyLink()">复制邀请链接</button>
+    <div class="link-box" id="inviteLink"></div>
+
+    <label>打开窗口（每个窗口 = 一名独立玩家，昵称自动带好）</label>
+    <div id="playerBtns"></div>
+    <button class="open-all" onclick="openAllPlayers()">🚀 一键打开房主 + 全部玩家窗口</button>
+    <div class="status" id="popupTip"></div>
+  </div>
+</div>
+
+<div class="card">
+  <h2 style="font-size:17px;margin-bottom:12px">📖 使用步骤</h2>
+  <div class="tips">
+    <b>1.</b> 双击项目根目录的 <b>start-test.bat</b> 启动服务器（或 npm run server）<br />
+    <b>2.</b> 双击本文件打开（就是现在这个页面），点「创建测试房间」<br />
+    <b>3.</b> 点「一键打开」或「👑 房主窗口」「🧑 玩家N」按钮，窗口会<b>自动加入房间</b>，昵称自动带好<br />
+    <b>4.</b> 若浏览器拦截了弹窗：点地址栏右侧的「弹窗已拦截」图标 → 始终允许，之后一键打开就正常了<br />
+    <b>5.</b> 无痕浏览器测试：复制邀请链接 → 打开无痕窗口粘贴访问，输入昵称加入<br />
+    ⚠️ 房间数据在服务器内存里，重启服务器（关掉 bat 窗口）后房间消失；同名玩家会被拒绝冒名；玩家退出/断开即释放座位；房间 10 分钟无人在线自动清除
+  </div>
+</div>
+
+<script>
+  let currentCode = "";
+  let hostId = "";
+  let ws = null;
+
+  function httpBase() {
+    let v = document.getElementById("serverBase").value.trim().replace(/\/+$/, "");
+    if (!/^https?:\/\//i.test(v)) v = "http://" + v;
+    return v;
+  }
+
+  function setStatus(text, ok) {
+    const el = document.getElementById("status");
+    el.textContent = text;
+    el.className = "status " + (ok ? "ok" : "err");
+  }
+
+  function createRoom() {
+    const base = httpBase();
+    const wsUrl = base.replace(/^http/i, "ws");
+    const name = document.getElementById("roomName").value.trim() || "测试房";
+    const fund = parseFloat(document.getElementById("initialFund").value) || 100;
+    const count = parseInt(document.getElementById("playerCount").value) || 4;
+
+    setStatus("正在连接 " + wsUrl + " ...", true);
+    document.getElementById("createBtn").disabled = true;
+
+    try { if (ws) ws.close(); } catch (e) {}
+
+    ws = new WebSocket(wsUrl);
+    const timeout = setTimeout(() => {
+      setStatus("连接超时：服务器没启动？先双击 start-test.bat", false);
+      document.getElementById("createBtn").disabled = false;
+    }, 8000);
+
+    ws.onopen = () => {
+      setStatus("已连接，正在创建房间...", true);
+      ws.send(JSON.stringify({
+        type: "createRoom",
+        data: { name: name, playerName: "房主", playerCount: count, initialFund: fund }
+      }));
+    };
+
+    ws.onmessage = (event) => {
+      const msg = JSON.parse(event.data);
+      if (msg.type === "roomCreated") {
+        clearTimeout(timeout);
+        currentCode = msg.data.room.inviteCode;
+        hostId = msg.data.yourId || "";
+        showResult();
+        setStatus("房间创建成功！房间名：" + name, true);
+        document.getElementById("createBtn").disabled = false;
+        ws.close();
+      } else if (msg.type === "error") {
+        clearTimeout(timeout);
+        setStatus("创建失败：" + (msg.data && msg.data.message || "未知错误"), false);
+        document.getElementById("createBtn").disabled = false;
+      }
+    };
+
+    ws.onerror = () => {
+      clearTimeout(timeout);
+      setStatus("连接失败：请确认服务器已启动（start-test.bat）", false);
+      document.getElementById("createBtn").disabled = false;
+    };
+  }
+
+  function playerUrl(index) {
+    return httpBase() + "/#/pages/index?code=" + currentCode + "&name=" + encodeURIComponent("玩家" + index);
+  }
+
+  function showResult() {
+    document.getElementById("result").style.display = "block";
+    document.getElementById("inviteCode").textContent = currentCode;
+    const link = httpBase() + "/#/pages/index?code=" + currentCode;
+    document.getElementById("inviteLink").textContent = "邀请链接（无痕窗口粘贴打开，输入昵称加入）：" + link;
+
+    const btns = document.getElementById("playerBtns");
+    btns.innerHTML = "";
+
+    // 房主窗口：携带房主身份 pid，以房主身份进入房间
+    const hostBtn = document.createElement("button");
+    hostBtn.className = "player-btn host";
+    hostBtn.textContent = "👑 房主窗口";
+    hostBtn.onclick = () => openWindow(hostUrl());
+    btns.appendChild(hostBtn);
+
+    const count = parseInt(document.getElementById("playerCount").value) || 4;
+    for (let i = 1; i <= count; i++) {
+      const b = document.createElement("button");
+      b.className = "player-btn";
+      b.textContent = "🧑 玩家" + i;
+      b.onclick = () => openWindow(playerUrl(i));
+      btns.appendChild(b);
+    }
+    document.getElementById("popupTip").textContent = "";
+  }
+
+  function hostUrl() {
+    let url = httpBase() + "/#/pages/index?code=" + currentCode + "&name=" + encodeURIComponent("房主");
+    if (hostId) url += "&pid=" + encodeURIComponent(hostId);
+    return url;
+  }
+
+  function playerUrl(index) {
+    return httpBase() + "/#/pages/index?code=" + currentCode + "&name=" + encodeURIComponent("玩家" + index);
+  }
+
+  // 打开窗口并检测是否被浏览器拦截
+  function openWindow(url) {
+    const w = window.open(url, "_blank");
+    if (!w || w.closed) {
+      showPopupTip();
+      return null;
+    }
+    return w;
+  }
+
+  function showPopupTip() {
+    document.getElementById("popupTip").textContent =
+      "⚠️ 有窗口被浏览器拦截了：点地址栏右侧的「弹窗已拦截」图标选择「始终允许」，或逐个点击上面的按钮";
+    document.getElementById("popupTip").className = "status err";
+  }
+
+  function openAllPlayers() {
+    let blocked = 0;
+    const host = openWindow(hostUrl());
+    if (!host) blocked++;
+    const count = parseInt(document.getElementById("playerCount").value) || 4;
+    for (let i = 1; i <= count; i++) {
+      if (!openWindow(playerUrl(i))) blocked++;
+    }
+    if (blocked === 0) {
+      document.getElementById("popupTip").textContent =
+        "✅ 已打开 " + (count + 1) + " 个窗口（房主 + 玩家" + count + "）";
+      document.getElementById("popupTip").className = "status ok";
+    }
+  }
+
+  function copyLink() {
+    const link = httpBase() + "/#/pages/index?code=" + currentCode;
+    navigator.clipboard.writeText(link).then(
+      () => { document.querySelector(".copy").textContent = "已复制 ✓"; },
+      () => { prompt("请手动复制：", link); }
+    );
+  }
+</script>
+</body>
+</html>

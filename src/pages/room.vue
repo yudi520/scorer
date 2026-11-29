@@ -13,6 +13,7 @@
                     >IP: {{ serverAddress }}</text
                 >
                 <text class="nav-title">{{ room.name }}</text>
+                <text class="nav-me">{{ playerName }}</text>
             </view>
             <view class="nav-right">
                 <view
@@ -399,13 +400,17 @@
                     <text class="menu-icon">📋</text>
                     <text class="menu-text">复制邀请码</text>
                 </view>
+                <view class="menu-item" @tap="copyInviteLink">
+                    <text class="menu-icon">🔗</text>
+                    <text class="menu-text">复制邀请链接</text>
+                </view>
                 <view
-                    class="menu-item"
-                    @tap="copyServerAddress"
-                    v-if="serverAddress"
+                    class="menu-item danger"
+                    @tap="confirmLeave"
+                    v-if="!isCreator"
                 >
-                    <text class="menu-icon">🌐</text>
-                    <text class="menu-text">复制地址</text>
+                    <text class="menu-icon">🚶</text>
+                    <text class="menu-text">退出房间</text>
                 </view>
                 <view class="menu-item danger" @tap="confirmDissolve">
                     <text class="menu-icon">🚪</text>
@@ -426,6 +431,8 @@ import {
     removeRecentRoom,
     updateStoredRoom,
     clearCurrentRoom,
+    getPlayerIdentity,
+    removePlayerIdentity,
 } from "@/utils/roomStorage.js";
 
 // 随机头像emoji列表
@@ -541,10 +548,23 @@ export default {
         },
     },
 
-    onLoad() {
+    onLoad(options) {
+        // URL 携带邀请码时（#/pages/room?code=XXXXXX）校验与当前房间一致：
+        // 不一致或没有本地房间 → 回到首页加入流程（多房间下用 URL 区分房间）
+        if (options && options.code) {
+            const stored = uni.getStorageSync("currentRoom");
+            if (!stored || stored.inviteCode !== options.code) {
+                uni.redirectTo({
+                    url: "/pages/index?code=" + options.code,
+                });
+                return;
+            }
+        }
+
         this.loadRoomData();
         this.setupListeners();
         this.loadServerAddress();
+        this.ensureConnection();
     },
 
     onShow() {
@@ -556,13 +576,28 @@ export default {
         socketService.off("fundSubtracted");
         socketService.off("teaFeeAdded");
         socketService.off("playerJoined");
+        socketService.off("playerLeft");
+        socketService.off("roomJoined");
+        socketService.off("error");
         socketService.off("roomDissolved");
         socketService.off("roomReset");
     },
 
     methods: {
         goBack() {
-            uni.navigateBack();
+            // 整页跳转回首页：本 uni 版本的 reLaunch/hash 导航存在
+            // "页面已切换但地址栏/内部路由不同步"的问题，整页跳转最可靠；
+            // 断开连接同时会向服务器释放座位
+            // #ifdef H5
+            if (typeof window !== "undefined" && window.location) {
+                window.location.href =
+                    window.location.origin +
+                    window.location.pathname +
+                    "?back=1#/pages/index";
+                return;
+            }
+            // #endif
+            uni.reLaunch({ url: "/pages/index" });
         },
 
         loadRoomData() {
@@ -570,7 +605,7 @@ export default {
             if (!storageRoom || !storageRoom.id) {
                 uni.showToast({ title: "房间信息无效", icon: "none" });
                 setTimeout(() => {
-                    uni.redirectTo({ url: "/pages/index/index" });
+                    uni.redirectTo({ url: "/pages/index" });
                 }, 1500);
                 return;
             }
@@ -672,12 +707,86 @@ export default {
                     saveRecentRoom(data.room);
                     this.updateRoomStorage();
 
-                    if (data.player) {
+                    // 自己加入时服务器也会广播 playerJoined，不给自己弹提示
+                    const identity = getPlayerIdentity(this.room.inviteCode);
+                    const isSelf =
+                        data.player &&
+                        identity &&
+                        data.player.id === identity.playerId;
+                    if (data.player && !isSelf) {
                         uni.showToast({
                             title: `${data.player.name} 加入了房间`,
                             icon: "none",
                             duration: 2000,
                         });
+                    }
+                }
+            });
+
+            socketService.on("playerLeft", (data) => {
+                if (data && data.room) {
+                    this.room = data.room;
+                    this.initPlayerAvatars();
+                    saveRecentRoom(data.room);
+                    this.updateRoomStorage();
+
+                    const identity = getPlayerIdentity(this.room.inviteCode);
+                    const isSelf =
+                        data.player &&
+                        identity &&
+                        data.player.id === identity.playerId;
+                    if (data.player && !isSelf) {
+                        uni.showToast({
+                            title: `${data.player.name} 离开了房间`,
+                            icon: "none",
+                            duration: 2000,
+                        });
+                    }
+                }
+            });
+
+            socketService.on("error", (data) => {
+                // 房间已不存在（被解散/清除）时回到首页
+                if (
+                    data &&
+                    data.message &&
+                    (data.message.includes("房间不存在") ||
+                        data.message.includes("房间已解散") ||
+                        data.message.includes("人数已满"))
+                ) {
+                    removeRecentRoom(this.room.inviteCode);
+                    clearCurrentRoom();
+                    uni.showToast({
+                        title: data.message,
+                        icon: "none",
+                        duration: 2000,
+                    });
+                    setTimeout(() => {
+                        uni.redirectTo({ url: "/pages/index" });
+                    }, 2000);
+                }
+            });
+
+            socketService.on("roomJoined", (data) => {
+                // 页面刷新后重连/重新加入时，用服务器最新房间数据刷新页面
+                if (data && data.room && data.yourId) {
+                    this.room = data.room;
+                    this.initPlayerAvatars();
+                    saveRecentRoom(data.room);
+                    this.updateRoomStorage();
+
+                    // 重连后成员 id 可能已更新（非房主断开即释放座位）
+                    const me = (data.room.players || []).find(
+                        (p) => p.id === data.yourId,
+                    );
+                    if (me) {
+                        uni.setStorageSync("currentPlayerName", me.name);
+                        savePlayerIdentity(
+                            this.room.inviteCode,
+                            data.yourId,
+                            me.name,
+                        );
+                        this.playerName = me.name;
                     }
                 }
             });
@@ -692,7 +801,7 @@ export default {
                     duration: 2000,
                 });
                 setTimeout(() => {
-                    uni.redirectTo({ url: "/pages/index/index" });
+                    uni.redirectTo({ url: "/pages/index" });
                 }, 2000);
             });
 
@@ -717,6 +826,27 @@ export default {
             this.room.poolAmount = this.poolAmount;
             this.room.operations = [...this.operations].reverse();
             updateStoredRoom(this.room);
+        },
+
+        // 页面刷新后 socket 已断开：重连并按本地身份回到房间
+        // （非房主刷新时座位已在断开时释放，这里会以原昵称重新加入）
+        ensureConnection() {
+            const identity = getPlayerIdentity(this.room.inviteCode);
+            socketService
+                .connect()
+                .then(() => {
+                    socketService.send({
+                        type: "joinRoom",
+                        data: {
+                            inviteCode: this.room.inviteCode,
+                            playerName: this.playerName,
+                            playerId: identity ? identity.playerId : undefined,
+                        },
+                    });
+                })
+                .catch((err) => {
+                    console.log("房间页重连失败:", err);
+                });
         },
 
         loadServerAddress() {
@@ -935,7 +1065,7 @@ export default {
             // 返回首页
             uni.showToast({ title: "房间已解散", icon: "success" });
             setTimeout(() => {
-                uni.redirectTo({ url: "/pages/index/index" });
+                uni.redirectTo({ url: "/pages/index" });
             }, 1500);
         },
 
@@ -953,12 +1083,90 @@ export default {
             });
         },
 
+        copyInviteLink() {
+            const code = this.room.inviteCode;
+            if (!code) {
+                return;
+            }
+
+            // H5：用当前站点地址；APP：用内嵌服务器的局域网地址
+            let base = "";
+            // #ifdef H5
+            if (typeof window !== "undefined" && window.location) {
+                base = window.location.origin;
+            }
+            // #endif
+            // #ifndef H5
+            base =
+                this.serverCopyAddress ||
+                (this.serverAddress ? `http://${this.serverAddress}` : "");
+            // #endif
+
+            if (!base) {
+                uni.setClipboardData({
+                    data: code,
+                    success: () => {
+                        uni.showToast({
+                            title: "已复制邀请码",
+                            icon: "success",
+                        });
+                        this.hideRoomMenu();
+                    },
+                });
+                return;
+            }
+
+            const link = `${base}/#/pages/index?code=${code}`;
+            uni.setClipboardData({
+                data: link,
+                success: () => {
+                    uni.showToast({ title: "邀请链接已复制", icon: "success" });
+                    this.hideRoomMenu();
+                },
+            });
+        },
+
         confirmDissolve() {
             this.hideRoomMenu();
             if (!this.ensureCreatorAction()) {
                 return;
             }
             this.showDissolveConfirm();
+        },
+
+        confirmLeave() {
+            this.hideRoomMenu();
+            uni.showModal({
+                title: "退出房间",
+                content: "退出后将释放你的座位，其他人将看到你离开，确定退出吗？",
+                confirmText: "退出",
+                confirmColor: "#ff4d4f",
+                success: (res) => {
+                    if (res.confirm) {
+                        this.leaveRoom();
+                    }
+                },
+            });
+        },
+
+        leaveRoom() {
+            const code = this.room.inviteCode;
+            socketService.send({
+                type: "leaveRoom",
+                data: {
+                    roomId: this.room.id,
+                },
+            });
+
+            // 清除本房间身份与本地缓存
+            removePlayerIdentity(code);
+            removeRecentRoom(code);
+            clearCurrentRoom();
+
+            uni.showToast({ title: "已退出房间", icon: "success" });
+            setTimeout(() => {
+                uni.redirectTo({ url: "/pages/index" });
+            }, 1200);
         },
 
         showResetConfirm() {
@@ -1145,6 +1353,14 @@ export default {
     color: #333;
     text-align: center;
     width: 100%;
+}
+
+.nav-me {
+    display: block;
+    font-size: 22rpx;
+    color: #999;
+    text-align: center;
+    margin-top: 2rpx;
 }
 
 .nav-right {
