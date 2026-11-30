@@ -74,6 +74,7 @@
                                 !player.isCreator &&
                                 !player.isBot
                             "
+                            @tap.stop="confirmKick(player)"
                         >
                             <text>移出</text>
                         </view>
@@ -700,6 +701,12 @@ export default {
         this.loadServerAddress();
     },
 
+    // APP 硬件返回键：走统一的离开逻辑（断连 → 首页）
+    onBackPress() {
+        this.goBack();
+        return true;
+    },
+
     onUnload() {
         socketService.off("fundAdded");
         socketService.off("fundSubtracted");
@@ -720,9 +727,13 @@ export default {
 
     methods: {
         goBack() {
+            // 离开房间页时主动断开连接：APP 端页面切换不会自动断开 WS，
+            // 否则服务端一直认为房主在缬，房间永远不会被 GC；
+            // 首页会在 onLoad 时按需重连
+            socketService.close();
+
             // 整页跳转回首页：本 uni 版本的 reLaunch/hash 导航存在
-            // "页面已切换但地址栏/内部路由不同步"的问题，整页跳转最可靠；
-            // 断开连接同时会向服务器释放座位
+            // “页面已切换但地址栏/内部路由不同步”的问题，整页跳转最可靠
             // #ifdef H5
             if (typeof window !== "undefined" && window.location) {
                 window.location.href =

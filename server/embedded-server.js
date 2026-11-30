@@ -569,6 +569,18 @@ class EmbeddedServer {
    * 将客户端绑定到房间（定向广播与在线判定用）
    */
   bindClientToRoom(ws, roomId, playerId, memberToken) {
+    // 从旧房间解绑：否则旧房间 roomClients 残留该连接，导致
+    // “始终有人在缬” → 10 分钟 GC 永不触发，且旧房间广播会串到新房间
+    if (ws.roomId && ws.roomId !== roomId) {
+      const oldClients = this.roomClients.get(ws.roomId);
+      if (oldClients) {
+        oldClients.delete(ws);
+        if (oldClients.size === 0) {
+          this.roomClients.delete(ws.roomId);
+        }
+      }
+    }
+
     // 有人加入时取消房间的自动清除
     if (this.roomGCTimers.has(roomId)) {
       clearTimeout(this.roomGCTimers.get(roomId));
@@ -696,6 +708,18 @@ class EmbeddedServer {
    * 创建房间
    */
   createRoom(ws, data) {
+    // 同一连接已在其他房间时先离开（释放旧房间座位并启动 GC），
+    // 避免旧房间残留成员/连接
+    if (ws.roomId) {
+      const prevRoom = this.rooms.get(ws.roomId);
+      const prevMember =
+        prevRoom && prevRoom.players.find((p) => p.id === ws.playerId);
+      if (prevRoom && prevMember) {
+        this.removeMember(prevRoom, prevMember);
+        this.scheduleRoomGC(prevRoom.id);
+      }
+    }
+
     const name = clampText(data.name, 30);
     const playerName = clampText(data.playerName, 20);
     let playerCount = parseInt(data.playerCount, 10);
@@ -1280,6 +1304,13 @@ class EmbeddedServer {
         kicked: Boolean(opts.kicked),
       },
     });
+
+    // 最后一个真实成员离开：房间已无意义，立即释放邀请码
+    if (room.players.filter((p) => !p.isBot).length === 0) {
+      this.disposeRoom(room.id);
+      this.deleteRoomFile(room.id);
+      console.log(`房间 ${room.name} (${room.inviteCode}) 已无成员，删除`);
+    }
   }
 
   /**

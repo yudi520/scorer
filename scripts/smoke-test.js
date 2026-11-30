@@ -304,6 +304,29 @@ async function phase2() {
   );
   ok(!fs.existsSync(path.join(DATA_DIR, files[0])), "解散后数据文件已删除");
 
+  // 6. 最后一个成员退出：房间应立即删除（不空等 10 分钟 GC）
+  send(creator, "createRoom", {
+    name: "临时房",
+    playerName: "房主",
+    playerCount: 2,
+    initialFund: 0,
+  });
+  const tempCreated = await waitMsg(creator, "roomCreated");
+  ok(Boolean(tempCreated.room.inviteCode), "可再次创建房间（旧连接已解绑）");
+  send(creator, "leaveRoom", {});
+  await new Promise((r) => setTimeout(r, 400));
+  const adminAfterLeave = await (
+    await fetch(`${HTTP_BASE}/api/admin/rooms?key=${ADMIN_KEY}`)
+  ).json();
+  ok(
+    Array.isArray(adminAfterLeave) && adminAfterLeave.length === 0,
+    "最后一个成员退出后房间立即删除",
+  );
+  ok(
+    !fs.existsSync(path.join(DATA_DIR, `${tempCreated.room.id}.json`)),
+    "临时房数据文件未残留",
+  );
+
   await close(creator);
   await close(p2);
 
