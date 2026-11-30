@@ -48,6 +48,7 @@
                         class="player-card-h"
                         v-for="player in playersWithStats"
                         :key="player.id"
+                        @longpress="confirmKick(player)"
                     >
                         <view
                             class="player-avatar-h"
@@ -66,9 +67,22 @@
                         >
                             {{ player.balance.toFixed(2) }}
                         </text>
+                        <view
+                            class="kick-mark"
+                            v-if="
+                                isCreator &&
+                                !player.isCreator &&
+                                !player.isBot
+                            "
+                        >
+                            <text>移出</text>
+                        </view>
                     </view>
                 </view>
             </scroll-view>
+            <view class="kick-hint" v-if="isCreator">
+                <text class="kick-hint-text">💡 长按成员可移出房间</text>
+            </view>
         </view>
 
         <!-- 资金池卡片 -->
@@ -155,6 +169,11 @@
                     </view>
                 </view>
                 <view class="modal-body">
+                    <text
+                        class="modal-error"
+                        v-if="opError && opError.type === 'deposit'"
+                        >{{ opError.message }}</text
+                    >
                     <view class="input-group">
                         <view class="amount-input-box">
                             <text class="currency">¥</text>
@@ -223,6 +242,11 @@
                     </view>
                 </view>
                 <view class="modal-body">
+                    <text
+                        class="modal-error"
+                        v-if="opError && opError.type === 'withdraw'"
+                        >{{ opError.message }}</text
+                    >
                     <view class="input-group">
                         <view class="amount-input-box">
                             <text class="currency">¥</text>
@@ -287,6 +311,11 @@
                     </view>
                 </view>
                 <view class="modal-body">
+                    <text
+                        class="modal-error"
+                        v-if="opError && opError.type === 'tea'"
+                        >{{ opError.message }}</text
+                    >
                     <view class="input-group">
                         <text class="input-label">金额</text>
                         <view class="amount-input-box">
@@ -599,6 +628,8 @@ export default {
             settlement: {},
             // 待确认操作（存入/取出/茶水）：{ type, requestId, timer }
             pendingOp: null,
+            // 弹窗内错误提示：{ type: 'deposit'|'withdraw'|'tea', message }
+            opError: null,
         };
     },
 
@@ -871,12 +902,33 @@ export default {
                         data.player.id === identity.playerId;
                     if (data.player && !isSelf) {
                         uni.showToast({
-                            title: `${data.player.name} 离开了房间`,
+                            title: data.kicked
+                                ? `${data.player.name} 已被房主移出房间`
+                                : `${data.player.name} 离开了房间`,
                             icon: "none",
                             duration: 2000,
                         });
                     }
                 }
+            });
+
+            // 被房主移出：清本地身份并回首页
+            socketService.on("kicked", (data) => {
+                if (data && data.roomId && data.roomId !== this.room.id) return;
+                removePlayerIdentity(this.room.inviteCode);
+                removeRecentRoom(this.room.inviteCode);
+                clearCurrentRoom();
+                socketService.clearJoinPayload();
+                uni.showToast({
+                    title: data && data.by
+                        ? `你已被房主 ${data.by} 移出房间`
+                        : "你已被房主移出房间",
+                    icon: "none",
+                    duration: 2500,
+                });
+                setTimeout(() => {
+                    uni.redirectTo({ url: "/pages/index" });
+                }, 1500);
             });
 
             socketService.on("error", (data) => {
@@ -887,7 +939,14 @@ export default {
                     this.pendingOp &&
                     data.requestId === this.pendingOp.requestId
                 ) {
+                    const failedType = this.pendingOp
+                        ? this.pendingOp.type
+                        : "deposit";
                     this.clearPendingOp();
+                    this.opError = {
+                        type: failedType,
+                        message: data.message || "操作失败",
+                    };
                     uni.showToast({
                         title: data.message || "操作失败",
                         icon: "none",
@@ -1088,12 +1147,14 @@ export default {
             this.depositDesc = "";
             this.showCustomKeyboard = false;
             this.activeAmountField = "";
+            this.opError = null;
         },
 
         hideDepositModal() {
             this.showDepositDialog = false;
             this.showCustomKeyboard = false;
             this.activeAmountField = "";
+            this.opError = null;
         },
 
         showWithdrawModal() {
@@ -1102,12 +1163,14 @@ export default {
             this.withdrawDesc = "";
             this.showCustomKeyboard = false;
             this.activeAmountField = "";
+            this.opError = null;
         },
 
         hideWithdrawModal() {
             this.showWithdrawDialog = false;
             this.showCustomKeyboard = false;
             this.activeAmountField = "";
+            this.opError = null;
         },
 
         hideCustomKeyboard() {
@@ -1165,16 +1228,48 @@ export default {
             this[key] = "";
         },
 
+        // ---------- 成员管理（房主） ----------
+        confirmKick(player) {
+            if (!player || player.isBot) return;
+            if (!this.ensureCreatorAction()) {
+                return;
+            }
+            if (player.isCreator) {
+                uni.showToast({ title: "不能移出房主", icon: "none" });
+                return;
+            }
+
+            uni.showModal({
+                title: "移出成员",
+                content: `确定将「${player.name}」移出房间吗？其历史记录将保留在流水中。`,
+                confirmText: "移出",
+                confirmColor: "#ff4d4f",
+                success: (res) => {
+                    if (res.confirm) {
+                        socketService.send({
+                            type: "kickMember",
+                            data: {
+                                roomId: this.room.id,
+                                playerId: player.id,
+                            },
+                        });
+                    }
+                },
+            });
+        },
+
         showTeaModal() {
             this.showTeaDialog = true;
             this.teaAmount = "";
             this.teaDesc = "";
             // 默认选择第一个玩家
             this.selectedPlayer = this.playerNames[0] || this.playerName;
+            this.opError = null;
         },
 
         hideTeaModal() {
             this.showTeaDialog = false;
+            this.opError = null;
         },
 
         showRoomMenu() {
@@ -1429,6 +1524,7 @@ export default {
                 clearTimeout(this.pendingOp.timer);
                 this.pendingOp = null;
             }
+            this.opError = null;
         },
 
         confirmDeposit() {
@@ -2358,5 +2454,36 @@ export default {
     font-size: 20rpx;
     color: #999;
     line-height: 1.5;
+}
+
+/* 弹窗内操作错误提示 */
+.modal-error {
+    display: block;
+    background: #fff1f0;
+    color: #ff4d4f;
+    font-size: 24rpx;
+    line-height: 1.5;
+    padding: 12rpx 16rpx;
+    border-radius: 8rpx;
+    margin-bottom: 16rpx;
+}
+
+/* 房主移出成员 */
+.kick-mark {
+    font-size: 18rpx;
+    color: #ff4d4f;
+    background: #fff1f0;
+    border-radius: 6rpx;
+    padding: 0 8rpx;
+    line-height: 1.4;
+}
+
+.kick-hint {
+    padding: 8rpx 30rpx 4rpx;
+}
+
+.kick-hint-text {
+    font-size: 20rpx;
+    color: #bfbfbf;
 }
 </style>

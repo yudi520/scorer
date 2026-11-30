@@ -157,6 +157,10 @@ async function phase1() {
   const dissolveErr = await waitMsg(p2, "error");
   ok(/房主/.test(dissolveErr.message), "非房主解散被拒");
 
+  send(p2, "kickMember", { roomId: created.room.id, playerId: creatorId });
+  const kickErr = await waitMsg(p2, "error");
+  ok(/房主/.test(kickErr.message), "非房主移出成员被拒");
+
   // 9. 结算：净额 = 存取 + 垫付茶水 - 人均茶水
   send(creator, "calculateSettlement", { roomId: created.room.id });
   const settle = await waitMsg(creator, "settlementCalculated");
@@ -277,11 +281,19 @@ async function phase2() {
   const roomsRes = await fetch(`${HTTP_BASE}/api/rooms`);
   ok(roomsRes.status === 404, "/api/rooms 已移除（404）");
 
-  // 4. 解散房间：数据文件同步删除
+  // 4. 房主移出成员：定向 kicked + playerLeft 带 kicked 标记；被移出者解绑后不再收到房间广播
+  send(creator, "kickMember", { roomId, playerId: p2Id });
+  const kickedMsg = await waitMsg(p2, "kicked");
+  ok(kickedMsg && kickedMsg.roomId === roomId, "被移出成员收到定向 kicked 通知");
+  const leftBcast = await waitMsg(creator, "playerLeft");
+  ok(
+    leftBcast.kicked === true && leftBcast.player.name === "小明",
+    "playerLeft 广播带 kicked 标记",
+  );
+
+  // 5. 解散房间：数据文件同步删除（p2 已被解绑，只等房主的回包）
   send(creator, "dissolveRoom", { roomId });
-  const p2DissolveP = waitMsg(p2, "roomDissolved");
   await waitMsg(creator, "roomDissolved");
-  await p2DissolveP;
   await new Promise((r) => setTimeout(r, 300));
   const adminListAfter = await (
     await fetch(`${HTTP_BASE}/api/admin/rooms?key=${ADMIN_KEY}`)
@@ -290,7 +302,6 @@ async function phase2() {
     Array.isArray(adminListAfter) && adminListAfter.length === 0,
     "解散后管理列表为空",
   );
-  console.log("解散后数据目录:", fs.existsSync(DATA_DIR) ? fs.readdirSync(DATA_DIR) : "<不存在>");
   ok(!fs.existsSync(path.join(DATA_DIR, files[0])), "解散后数据文件已删除");
 
   await close(creator);

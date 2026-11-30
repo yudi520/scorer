@@ -141,6 +141,11 @@ class EmbeddedServer {
     try {
       this.loadRooms();
 
+      // 重启后恢复的房间若无人接入，同样按 10 分钟无人在线自动清除
+      for (const room of this.rooms.values()) {
+        this.scheduleRoomGC(room.id);
+      }
+
       // 创建 HTTP 服务器
       this.httpServer = http.createServer((req, res) => {
         this.handleHttpRequest(req, res);
@@ -630,6 +635,10 @@ class EmbeddedServer {
 
       case "leaveRoom":
         this.leaveRoom(ws);
+        break;
+
+      case "kickMember":
+        this.kickMember(ws, data || {});
         break;
 
       case "addFund":
@@ -1245,9 +1254,9 @@ class EmbeddedServer {
   }
 
   /**
-   * 释放座位并广播（退出/宽限超时时调用）
+   * 释放座位并广播（退出/踢出/宽限超时时调用）
    */
-  removeMember(room, member) {
+  removeMember(room, member, opts = {}) {
     this.clearGraceTimer(member);
     room.players = room.players.filter((p) => p.id !== member.id);
 
@@ -1265,7 +1274,11 @@ class EmbeddedServer {
     this.saveRoom(room);
     this.broadcastToRoom(room.id, {
       type: "playerLeft",
-      data: { room: stripRoom(room), player: stripPlayer(member) },
+      data: {
+        room: stripRoom(room),
+        player: stripPlayer(member),
+        kicked: Boolean(opts.kicked),
+      },
     });
   }
 
@@ -1319,6 +1332,55 @@ class EmbeddedServer {
     }, MEMBER_GRACE_MS);
 
     this.scheduleRoomGC(room.id);
+  }
+
+  /**
+   * 房主移出成员（仅房主）：定向通知被移出者，再广播离开
+   */
+  kickMember(ws, data) {
+    const ctx = this.getBoundContext(ws, data.roomId);
+    if (!ctx) {
+      this.sendError(ws, "请先加入房间");
+      return;
+    }
+    const { room, member } = ctx;
+
+    if (!member.isCreator) {
+      this.sendError(ws, "只有房主可以移出成员");
+      return;
+    }
+
+    const target = room.players.find(
+      (p) => p.id === data.playerId && !p.isBot,
+    );
+    if (!target) {
+      this.sendError(ws, "成员不存在或已离开");
+      return;
+    }
+    if (target.isCreator) {
+      this.sendError(ws, "不能移出房主");
+      return;
+    }
+    if (target.id === member.id) {
+      this.sendError(ws, "不能移出自己");
+      return;
+    }
+
+    // 定向通知被移出成员的所有在线连接，并解除房间绑定（不再接收本房间广播，也不阻塞 GC）
+    const clients = this.roomClients.get(room.id);
+    if (clients) {
+      for (const client of Array.from(clients)) {
+        if (client.playerId === target.id) {
+          if (client.readyState === WebSocket.OPEN) {
+            this.send(client, "kicked", { roomId: room.id, by: member.name });
+          }
+          this.unbindClient(client);
+        }
+      }
+    }
+
+    console.log(`房主 ${member.name} 将成员 ${target.name} 移出房间`);
+    this.removeMember(room, target, { kicked: true });
   }
 
   /**
