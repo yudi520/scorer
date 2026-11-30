@@ -552,8 +552,12 @@ class EmbeddedServer {
     }
   }
 
-  sendError(ws, message) {
-    this.send(ws, "error", { message });
+  sendError(ws, message, requestId) {
+    this.send(
+      ws,
+      "error",
+      requestId ? { message, requestId } : { message },
+    );
   }
 
   /**
@@ -909,15 +913,16 @@ class EmbeddedServer {
    * 添加资金到池子
    */
   addFund(ws, data) {
+    const requestId = clampText(data.requestId, 64) || undefined;
     const ctx = this.getBoundContext(ws, data.roomId);
     if (!ctx) {
-      this.sendError(ws, "请先加入房间");
+      this.sendError(ws, "请先加入房间", requestId);
       return;
     }
 
     const amount = sanitizeAmount(data.amount);
     if (amount === null) {
-      this.sendError(ws, "请输入有效金额（0.01 - 1000000）");
+      this.sendError(ws, "请输入有效金额（0.01 - 1000000）", requestId);
       return;
     }
 
@@ -942,6 +947,7 @@ class EmbeddedServer {
         operation,
         poolAmount: room.poolAmount,
         room: stripRoom(room),
+        requestId,
       },
     });
   }
@@ -950,15 +956,16 @@ class EmbeddedServer {
    * 从池子取出资金
    */
   subtractFund(ws, data) {
+    const requestId = clampText(data.requestId, 64) || undefined;
     const ctx = this.getBoundContext(ws, data.roomId);
     if (!ctx) {
-      this.sendError(ws, "请先加入房间");
+      this.sendError(ws, "请先加入房间", requestId);
       return;
     }
 
     const amount = sanitizeAmount(data.amount);
     if (amount === null) {
-      this.sendError(ws, "请输入有效金额（0.01 - 1000000）");
+      this.sendError(ws, "请输入有效金额（0.01 - 1000000）", requestId);
       return;
     }
 
@@ -967,6 +974,7 @@ class EmbeddedServer {
       this.sendError(
         ws,
         `取出金额超过流水池余额（当前 ${room.poolAmount.toFixed(2)} 元）`,
+        requestId,
       );
       return;
     }
@@ -991,6 +999,7 @@ class EmbeddedServer {
         operation,
         poolAmount: room.poolAmount,
         room: stripRoom(room),
+        requestId,
       },
     });
   }
@@ -999,15 +1008,16 @@ class EmbeddedServer {
    * 添加茶水费（独立记账，不进流水池；结算时按真实人数均摊）
    */
   addTeaFee(ws, data) {
+    const requestId = clampText(data.requestId, 64) || undefined;
     const ctx = this.getBoundContext(ws, data.roomId);
     if (!ctx) {
-      this.sendError(ws, "请先加入房间");
+      this.sendError(ws, "请先加入房间", requestId);
       return;
     }
 
     const amount = sanitizeAmount(data.amount);
     if (amount === null) {
-      this.sendError(ws, "请输入有效金额（0.01 - 1000000）");
+      this.sendError(ws, "请输入有效金额（0.01 - 1000000）", requestId);
       return;
     }
 
@@ -1020,7 +1030,7 @@ class EmbeddedServer {
         (p) => p.name === requestedPayer && !p.isBot,
       );
       if (!target) {
-        this.sendError(ws, "支付玩家不存在");
+        this.sendError(ws, "支付玩家不存在", requestId);
         return;
       }
       payer = target;
@@ -1050,6 +1060,7 @@ class EmbeddedServer {
         teaRecord,
         teaTotal,
         room: stripRoom(room),
+        requestId,
       },
     });
   }

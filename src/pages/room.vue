@@ -597,6 +597,8 @@ export default {
             connState: "connected",
             showSettlement: false,
             settlement: {},
+            // 待确认操作（存入/取出/茶水）：{ type, requestId, timer }
+            pendingOp: null,
         };
     },
 
@@ -679,6 +681,10 @@ export default {
         socketService.off("roomReset");
         socketService.off("settlementCalculated");
         socketService.off("connectionState");
+        if (this.pendingOp) {
+            clearTimeout(this.pendingOp.timer);
+            this.pendingOp = null;
+        }
     },
 
     methods: {
@@ -788,6 +794,10 @@ export default {
                 }
                 this.operations.unshift(data.operation);
                 this.updateRoomStorage();
+                this.resolvePendingOp(data.requestId, "deposit", () => {
+                    this.hideDepositModal();
+                    uni.showToast({ title: "存入成功", icon: "success" });
+                });
             });
 
             socketService.on("fundSubtracted", (data) => {
@@ -799,6 +809,10 @@ export default {
                 }
                 this.operations.unshift(data.operation);
                 this.updateRoomStorage();
+                this.resolvePendingOp(data.requestId, "withdraw", () => {
+                    this.hideWithdrawModal();
+                    uni.showToast({ title: "取出成功", icon: "success" });
+                });
             });
 
             socketService.on("teaFeeAdded", (data) => {
@@ -812,6 +826,10 @@ export default {
                     this.operations.unshift(data.teaRecord);
                 }
                 this.updateRoomStorage();
+                this.resolvePendingOp(data.requestId, "tea", () => {
+                    this.hideTeaModal();
+                    uni.showToast({ title: "茶水费已添加", icon: "success" });
+                });
             });
 
             socketService.on("playerJoined", (data) => {
@@ -862,6 +880,22 @@ export default {
             });
 
             socketService.on("error", (data) => {
+                // 本页发起的操作被服务器拒绝（如超额取出）：弹具体原因，保留弹窗输入
+                if (
+                    data &&
+                    data.requestId &&
+                    this.pendingOp &&
+                    data.requestId === this.pendingOp.requestId
+                ) {
+                    this.clearPendingOp();
+                    uni.showToast({
+                        title: data.message || "操作失败",
+                        icon: "none",
+                        duration: 2500,
+                    });
+                    return;
+                }
+
                 // 房间已不存在（被解散/清除）时回到首页
                 if (
                     data &&
@@ -1350,6 +1384,53 @@ export default {
             });
         },
 
+        // ---------- 操作确认机制 ----------
+        // 记录待确认操作：发送时登记 requestId，收到对应回包或错误后兑现；
+        // 超时（5s）兜底提示，避免无响应时永久卡住
+        beginPendingOp(type) {
+            if (this.pendingOp) {
+                clearTimeout(this.pendingOp.timer);
+            }
+            const requestId = `req-${Date.now()}-${Math.random()
+                .toString(36)
+                .slice(2, 8)}`;
+            const timer = setTimeout(() => {
+                if (
+                    this.pendingOp &&
+                    this.pendingOp.requestId === requestId
+                ) {
+                    this.clearPendingOp();
+                    uni.showToast({
+                        title: "操作未收到服务器确认，请稍后重试",
+                        icon: "none",
+                        duration: 2500,
+                    });
+                }
+            }, 5000);
+            this.pendingOp = { type, requestId, timer };
+            return requestId;
+        },
+
+        resolvePendingOp(requestId, type, onSuccess) {
+            if (
+                !requestId ||
+                !this.pendingOp ||
+                this.pendingOp.requestId !== requestId ||
+                this.pendingOp.type !== type
+            ) {
+                return;
+            }
+            this.clearPendingOp();
+            if (onSuccess) onSuccess();
+        },
+
+        clearPendingOp() {
+            if (this.pendingOp) {
+                clearTimeout(this.pendingOp.timer);
+                this.pendingOp = null;
+            }
+        },
+
         confirmDeposit() {
             const amount = parseFloat(this.depositAmount);
 
@@ -1358,6 +1439,9 @@ export default {
                 return;
             }
 
+            // 成功提示等服务端 fundAdded 回包后再弹（confirmDeposit 不再直接提示）
+            const requestId = this.beginPendingOp("deposit");
+
             socketService.send({
                 type: "addFund",
                 data: {
@@ -1365,14 +1449,8 @@ export default {
                     playerName: this.playerName,
                     amount: amount,
                     description: this.depositDesc.trim() || "存入资金",
+                    requestId,
                 },
-            });
-
-            this.hideDepositModal();
-            uni.showToast({
-                title: "存入成功",
-                icon: "success",
-                duration: 300,
             });
         },
 
@@ -1384,6 +1462,8 @@ export default {
                 return;
             }
 
+            const requestId = this.beginPendingOp("withdraw");
+
             socketService.send({
                 type: "subtractFund",
                 data: {
@@ -1391,14 +1471,8 @@ export default {
                     playerName: this.playerName,
                     amount: amount,
                     description: this.withdrawDesc.trim() || "取出资金",
+                    requestId,
                 },
-            });
-
-            this.hideWithdrawModal();
-            uni.showToast({
-                title: "取出成功",
-                icon: "success",
-                duration: 300,
             });
         },
 
@@ -1416,7 +1490,9 @@ export default {
             }
 
             // 茶水费：玩家扣钱，茶水bot加钱，不涉及流水池
-            // 发送两条操作记录
+            // 成功提示等服务端 teaFeeAdded 回包后再弹
+            const requestId = this.beginPendingOp("tea");
+
             socketService.send({
                 type: "addTeaFee",
                 data: {
@@ -1424,11 +1500,9 @@ export default {
                     playerName: this.selectedPlayer,
                     amount: amount,
                     description: this.teaDesc.trim() || "茶水费",
+                    requestId,
                 },
             });
-
-            this.hideTeaModal();
-            uni.showToast({ title: "茶水费已添加", icon: "success" });
         },
     },
 };

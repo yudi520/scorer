@@ -107,10 +107,16 @@ async function phase1() {
   const playerJoined = await waitMsg(creator, "playerJoined");
   ok(playerJoined.player.name === "小明", "房主收到 playerJoined 广播");
 
-  // 3. 正常存入：身份以服务端绑定为准
-  send(p2, "addFund", { roomId: created.room.id, playerName: "小明", amount: 100 });
+  // 3. 正常存入：身份以服务端绑定为准；广播回带 requestId 供客户端确认
+  send(p2, "addFund", {
+    roomId: created.room.id,
+    playerName: "小明",
+    amount: 100,
+    requestId: "req-dep1",
+  });
   let fundAdded = await waitMsg(creator, "fundAdded");
   await waitMsg(p2, "fundAdded");
+  ok(fundAdded.requestId === "req-dep1", "广播回带 requestId");
   ok(fundAdded.operation.playerName === "小明", "存入记到绑定身份");
   ok(fundAdded.poolAmount === 100, "流水池 = 100");
 
@@ -125,19 +131,22 @@ async function phase1() {
   const amountError = await waitMsg(p2, "error");
   ok(/有效金额/.test(amountError.message), "负数金额被拒");
 
-  // 6. 超额取出被拒（超出余额）+ 正常取出
-  send(p2, "subtractFund", { roomId: created.room.id, amount: 151 });
+  // 6. 超额取出被拒（超出余额，错误回带 requestId）+ 正常取出
+  send(p2, "subtractFund", { roomId: created.room.id, amount: 151, requestId: "req-ovb" });
   const overError = await waitMsg(p2, "error");
   ok(/余额/.test(overError.message), "超额取出被拒");
-  send(p2, "subtractFund", { roomId: created.room.id, amount: 40 });
+  ok(overError.requestId === "req-ovb", "错误回包回带 requestId");
+  send(p2, "subtractFund", { roomId: created.room.id, amount: 40, requestId: "req-sub1" });
   const fundSub = await waitMsg(creator, "fundSubtracted");
   await waitMsg(p2, "fundSubtracted");
+  ok(fundSub.requestId === "req-sub1", "取出广播回带 requestId");
   ok(fundSub.poolAmount === 110, "取出 40 后流水池 = 110");
 
-  // 7. 茶水费
-  send(p2, "addTeaFee", { roomId: created.room.id, amount: 30, description: "茶水" });
+  // 7. 茶水费（回带 requestId）
+  send(p2, "addTeaFee", { roomId: created.room.id, amount: 30, description: "茶水", requestId: "req-tea1" });
   const tea = await waitMsg(creator, "teaFeeAdded");
   ok(tea.teaTotal === 30, "茶水总额 = 30");
+  ok(tea.requestId === "req-tea1", "茶水广播回带 requestId");
   ok(tea.room.poolAmount === 110, "茶水不进流水池");
 
   // 8. 非房主权限
