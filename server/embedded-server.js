@@ -79,6 +79,25 @@ function amountsEqual(a, b) {
   return Math.abs(a - b) < 0.005;
 }
 
+/** 解析查询串为对象（缺失的键为空字符串） */
+function parseQuery(queryString) {
+  const query = {};
+  if (!queryString) return query;
+  for (const pair of queryString.split("&")) {
+    if (!pair) continue;
+    const idx = pair.indexOf("=");
+    const key = idx < 0 ? pair : pair.slice(0, idx);
+    try {
+      query[key] = decodeURIComponent(
+        (idx < 0 ? "" : pair.slice(idx + 1)).replace(/\+/g, " "),
+      );
+    } catch (err) {
+      query[key] = "";
+    }
+  }
+  return query;
+}
+
 class EmbeddedServer {
   constructor() {
     this.httpServer = null;
@@ -249,6 +268,14 @@ class EmbeddedServer {
    * 处理 HTTP 请求
    */
   handleHttpRequest(req, res) {
+    const urlPath = (req.url || "/").split("?")[0];
+
+    // 房间状态管理页（只读；数据接口由 ADMIN_KEY 保护）
+    if (urlPath === "/admin" || urlPath === "/admin/") {
+      this.serveAdminPage(res);
+      return;
+    }
+
     // 处理 API 请求
     if (req.url.startsWith("/api/")) {
       this.handleApiRequest(req, res);
@@ -260,11 +287,29 @@ class EmbeddedServer {
   }
 
   /**
-   * 处理 API 请求（仅保留 server-info，房间数据不再对外公开）
+   * 房间状态页（server/admin.html）
+   */
+  serveAdminPage(res) {
+    try {
+      const html = fs.readFileSync(path.join(__dirname, "admin.html"), "utf8");
+      res.writeHead(200, {
+        "Content-Type": "text/html; charset=utf-8",
+        "Cache-Control": "no-store",
+      });
+      res.end(html);
+    } catch (err) {
+      res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+      res.end("admin.html not found");
+    }
+  }
+
+  /**
+   * 处理 API 请求（server-info + 管理接口；房间数据不再对外公开）
    */
   handleApiRequest(req, res) {
     const url = req.url.substring(5); // 移除 '/api/'
-    const [path] = url.split("?");
+    const [path, queryString] = url.split("?");
+    const query = parseQuery(queryString);
 
     res.setHeader("Content-Type", "application/json");
     // APP WebView（https://localhost 源）与外部工具跨域访问 API 必需；
@@ -284,10 +329,135 @@ class EmbeddedServer {
         res.end(JSON.stringify(info));
         break;
 
+      case "admin/rooms":
+        this.handleAdminList(req, res, query);
+        break;
+
+      case "admin/room":
+        this.handleAdminDetail(req, res, query);
+        break;
+
       default:
         res.writeHead(404);
         res.end(JSON.stringify({ error: "Not found" }));
     }
+  }
+
+  /**
+   * 管理接口：设置环境变量 ADMIN_KEY 后启用（只读，不含成员令牌）
+   */
+  isAdminEnabled() {
+    return Boolean(process.env.ADMIN_KEY);
+  }
+
+  isAdminAuthorized(query, req) {
+    const key = process.env.ADMIN_KEY;
+    if (!key) return false;
+    const provided = query.key || req.headers["x-admin-key"] || "";
+    const a = Buffer.from(String(provided));
+    const b = Buffer.from(key);
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  }
+
+  denyAdmin(res, message, status = 401) {
+    res.writeHead(status);
+    res.end(JSON.stringify({ error: message }));
+  }
+
+  handleAdminList(req, res, query) {
+    if (!this.isAdminEnabled()) {
+      return this.denyAdmin(res, "管理接口未启用（服务器未设置 ADMIN_KEY）", 404);
+    }
+    if (!this.isAdminAuthorized(query, req)) {
+      return this.denyAdmin(res, "管理密钥错误");
+    }
+    res.writeHead(200);
+    res.end(
+      JSON.stringify(
+        Array.from(this.rooms.values()).map((room) =>
+          this.getRoomSummary(room),
+        ),
+      ),
+    );
+  }
+
+  handleAdminDetail(req, res, query) {
+    if (!this.isAdminEnabled()) {
+      return this.denyAdmin(res, "管理接口未启用（服务器未设置 ADMIN_KEY）", 404);
+    }
+    if (!this.isAdminAuthorized(query, req)) {
+      return this.denyAdmin(res, "管理密钥错误");
+    }
+    const room = query.id ? this.rooms.get(query.id) : null;
+    if (!room) {
+      res.writeHead(404);
+      res.end(JSON.stringify({ error: "房间不存在" }));
+      return;
+    }
+    res.writeHead(200);
+    res.end(JSON.stringify(this.getRoomDetail(room)));
+  }
+
+  /**
+   * 房间摘要（脱敏：不含令牌，bot 不计入成员）
+   */
+  getRoomSummary(room) {
+    const onlineIds = new Set();
+    const clients = this.roomClients.get(room.id);
+    if (clients) {
+      for (const client of clients) {
+        if (client.readyState === WebSocket.OPEN && client.playerId) {
+          onlineIds.add(client.playerId);
+        }
+      }
+    }
+
+    let lastActivity = room.createdAt || 0;
+    for (const op of room.operations || []) {
+      if (op.timestamp > lastActivity) lastActivity = op.timestamp;
+    }
+    for (const rec of room.teaRecords || []) {
+      if (rec.timestamp > lastActivity) lastActivity = rec.timestamp;
+    }
+
+    const players = (room.players || []).filter((p) => !p.isBot);
+    const teaTotal =
+      Math.round(
+        (room.teaRecords || []).reduce((sum, r) => sum + r.amount, 0) * 100,
+      ) / 100;
+
+    return {
+      id: room.id,
+      name: room.name,
+      inviteCode: room.inviteCode,
+      status: room.status,
+      poolAmount: room.poolAmount || 0,
+      initialFund: room.initialFund || 0,
+      playerCount: room.playerCount,
+      players: players.map((p) => ({
+        name: p.name,
+        isCreator: Boolean(p.isCreator),
+        online: onlineIds.has(p.id),
+        joinedAt: p.joinedAt,
+      })),
+      onlineCount: players.filter((p) => onlineIds.has(p.id)).length,
+      operationCount: (room.operations || []).length,
+      teaCount: (room.teaRecords || []).length,
+      teaTotal,
+      lastActivity,
+      createdAt: room.createdAt,
+    };
+  }
+
+  /**
+   * 房间详情：摘要 + 完整流水与茶水记录
+   */
+  getRoomDetail(room) {
+    return {
+      ...this.getRoomSummary(room),
+      operations: (room.operations || []).slice(),
+      teaRecords: (room.teaRecords || []).slice(),
+    };
   }
 
   /**

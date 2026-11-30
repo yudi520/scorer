@@ -21,8 +21,9 @@ WORKDIR /app
 COPY server/package.json server/package-lock.json ./server/
 RUN cd server && npm ci --omit=dev
 
-# 复制服务器代码
+# 复制服务器代码与状态页
 COPY server/embedded-server.js ./server/
+COPY server/admin.html ./server/
 
 # 复制前端构建产物
 COPY --from=build /app/dist ./dist

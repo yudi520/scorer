@@ -16,6 +16,7 @@ const path = require("path");
 const BASE = process.env.SCORER_WS || "ws://127.0.0.1:19729";
 const HTTP_BASE = process.env.SCORER_HTTP || "http://127.0.0.1:19729";
 const DATA_DIR = process.env.SCORER_DATA_DIR || path.join(__dirname, "../tmp-smoke-data");
+const ADMIN_KEY = process.env.ADMIN_KEY || "smoke-key";
 
 const phase = process.argv[2] || "phase1";
 let failures = 0;
@@ -229,6 +230,31 @@ async function phase2() {
   const host = creatorJoined.room.players.find((p) => p.name === "房主");
   ok(host && host.isCreator, "房主身份恢复");
 
+  // 2.5 管理接口（ADMIN_KEY 由环境变量提供）
+  const noKey = await fetch(`${HTTP_BASE}/api/admin/rooms`);
+  ok(noKey.status === 401, "管理接口无密钥被拒");
+  const wrongKey = await fetch(`${HTTP_BASE}/api/admin/rooms?key=wrong-key`);
+  ok(wrongKey.status === 401, "管理接口错误密钥被拒");
+  const adminList = await (
+    await fetch(`${HTTP_BASE}/api/admin/rooms?key=${ADMIN_KEY}`)
+  ).json();
+  ok(Array.isArray(adminList) && adminList.length === 1, "管理密钥正确可列出房间");
+  if (adminList.length === 1) {
+    const s = adminList[0];
+    ok(s.inviteCode === code && s.poolAmount === 110, "房间摘要数据正确");
+    ok(Array.isArray(s.players) && s.players.length === 2, "成员列表正确（不含 bot）");
+    ok(!JSON.stringify(adminList).includes("token"), "管理接口不含令牌字段");
+    const detail = await (
+      await fetch(`${HTTP_BASE}/api/admin/room?key=${ADMIN_KEY}&id=${s.id}`)
+    ).json();
+    ok(
+      detail.operations.length === 3 && detail.teaRecords.length === 1,
+      "详情含完整流水与茶水记录",
+    );
+  }
+  const adminPage = await fetch(`${HTTP_BASE}/admin`);
+  ok(adminPage.status === 200, "/admin 状态页可访问");
+
   send(creator, "resetRoom", { roomId });
   // 广播会同时到达两个连接，先注册 p2 的监听再等待 creator 的回包
   const p2ResetP = waitMsg(p2, "roomReset");
@@ -248,6 +274,13 @@ async function phase2() {
   await waitMsg(creator, "roomDissolved");
   await p2DissolveP;
   await new Promise((r) => setTimeout(r, 300));
+  const adminListAfter = await (
+    await fetch(`${HTTP_BASE}/api/admin/rooms?key=${ADMIN_KEY}`)
+  ).json();
+  ok(
+    Array.isArray(adminListAfter) && adminListAfter.length === 0,
+    "解散后管理列表为空",
+  );
   console.log("解散后数据目录:", fs.existsSync(DATA_DIR) ? fs.readdirSync(DATA_DIR) : "<不存在>");
   ok(!fs.existsSync(path.join(DATA_DIR, files[0])), "解散后数据文件已删除");
 

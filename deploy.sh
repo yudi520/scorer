@@ -25,7 +25,7 @@ else
 fi
 
 echo "==> 构建并启动容器（端口 ${PORT}）..."
-PORT="${PORT}" $COMPOSE up -d --build
+PORT="${PORT}" ADMIN_KEY="${ADMIN_KEY:-}" $COMPOSE up -d --build
 
 echo
 echo "==> 部署完成！"

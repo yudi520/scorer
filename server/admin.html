@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>计分器 · 房间状态</title>
+<style>
+body{font-family:system-ui,-apple-system,"Microsoft YaHei",sans-serif;background:#f5f7fa;margin:0;padding:24px;color:#333}
+h1{font-size:20px;margin:0 0 16px}
+.bar{display:flex;gap:8px;margin-bottom:16px;flex-wrap:wrap;align-items:center}
+input{padding:10px 12px;border:1px solid #d9d9d9;border-radius:8px;font-size:14px}
+#key{flex:1;min-width:200px}
+button{padding:10px 16px;border:none;border-radius:8px;background:#667eea;color:#fff;font-size:14px;cursor:pointer}
+button.secondary{background:#f0f2ff;color:#667eea}
+label{font-size:13px;color:#666;display:flex;align-items:center;gap:4px}
+table{width:100%;border-collapse:collapse;background:#fff;border-radius:10px;overflow:hidden;box-shadow:0 2px 8px rgba(0,0,0,.06)}
+th,td{padding:10px 12px;text-align:left;font-size:13px;border-bottom:1px solid #eef0f4;vertical-align:top}
+th{background:#f5f7fa;color:#666;font-weight:600}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:4px}
+.online{background:#52c41a}.offline{background:#d9d9d9}
+.detail{background:#fff;border-radius:10px;padding:16px;margin-top:16px;box-shadow:0 2px 8px rgba(0,0,0,.06);display:none}
+.rec{display:flex;justify-content:space-between;font-size:13px;padding:6px 0;border-bottom:1px dashed #eef0f4}
+.pos{color:#52c41a}.neg{color:#ff4d4f}
+.muted{color:#999;font-size:12px}
+.err{color:#ff4d4f;font-size:13px;min-height:18px;margin-bottom:8px}
+.badge{display:inline-block;background:#f0f2ff;color:#5a6b8c;border-radius:6px;padding:2px 8px;font-size:12px;margin-right:4px}
+</style>
+</head>
+<body>
+<h1>🎮 计分器 · 房间状态</h1>
+<div class="bar">
+  <input id="key" placeholder="管理密钥（ADMIN_KEY）" type="password">
+  <button onclick="load()">刷新</button>
+  <label><input type="checkbox" id="auto" onchange="toggleAuto()"> 每5秒自动刷新</label>
+</div>
+<div id="msg" class="err"></div>
+<table id="tbl" style="display:none">
+  <thead><tr><th>房间</th><th>邀请码</th><th>流水池</th><th>茶水</th><th>成员（绿=在线）</th><th>最近活动</th><th>操作</th></tr></thead>
+  <tbody id="rows"></tbody>
+</table>
+<div id="detail" class="detail"></div>
+<script>
+var KEY_STORAGE = 'scorer_admin_key';
+document.getElementById('key').value = localStorage.getItem(KEY_STORAGE) || '';
+var timer = null;
+
+function esc(s){return String(s === undefined || s === null ? '' : s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
+function fmtTime(ts){if(!ts)return '-';var d=new Date(ts);return (d.getMonth()+1)+'/'+d.getDate()+' '+String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0')}
+function key(){return document.getElementById('key').value.trim()}
+function msg(t){document.getElementById('msg').textContent=t||''}
+function show(el,on){el.style.display=on?'block':'none'}
+
+function load(){
+  var k = key();
+  if(!k){msg('请输入管理密钥');return}
+  localStorage.setItem(KEY_STORAGE, k);
+  fetch('/api/admin/rooms?key='+encodeURIComponent(k)).then(function(r){
+    if(!r.ok){return r.json().then(function(j){throw new Error(j.error||('HTTP '+r.status))})}
+    return r.json();
+  }).then(function(list){
+    msg('');
+    var tbl=document.getElementById('tbl'), rows=document.getElementById('rows');
+    show(tbl,true);
+    if(!list.length){rows.innerHTML='<tr><td colspan="7" class="muted">当前没有活跃房间</td></tr>';return}
+    rows.innerHTML=list.map(function(r){
+      var ps=r.players.map(function(p){return '<span class="dot '+(p.online?'online':'offline')+'"></span>'+esc(p.name)+(p.isCreator?'<span class="badge">房主</span>':'')}).join(' ');
+      return '<tr><td>'+esc(r.name)+'</td><td><b>'+esc(r.inviteCode)+'</b></td>'
+        +'<td>¥'+r.poolAmount.toFixed(2)+'</td>'
+        +'<td>¥'+r.teaTotal.toFixed(2)+'<span class="muted">('+r.teaCount+')</span></td>'
+        +'<td>'+r.onlineCount+'/'+r.players.length+'<br>'+ps+'</td>'
+        +'<td class="muted">'+fmtTime(r.lastActivity)+'</td>'
+        +'<td><button class="secondary" onclick="showDetail(\''+r.id+'\')">流水明细</button></td></tr>';
+    }).join('');
+  }).catch(function(e){msg('加载失败：'+e.message);show(document.getElementById('tbl'),false)})
+}
+
+function showDetail(id){
+  fetch('/api/admin/room?key='+encodeURIComponent(key())+'&id='+encodeURIComponent(id)).then(function(r){
+    if(!r.ok){return r.json().then(function(j){throw new Error(j.error||('HTTP '+r.status))})}
+    return r.json();
+  }).then(function(d){
+    var el=document.getElementById('detail');show(el,true);
+    var ops=(d.operations||[]).map(function(o){
+      return '<div class="rec"><span>'+esc(o.playerName)+' · '+esc(o.description)+' · <span class="muted">'+fmtTime(o.timestamp)+'</span></span>'
+        +'<span class="'+(o.amount>=0?'pos':'neg')+'">'+(o.amount>=0?'+':'')+o.amount.toFixed(2)+'</span></div>';
+    }).join('')||'<div class="muted">暂无流水</div>';
+    var tea=(d.teaRecords||[]).map(function(o){
+      return '<div class="rec"><span>'+esc(o.playerName)+' · '+esc(o.description)+' · <span class="muted">'+fmtTime(o.timestamp)+'</span></span>'
+        +'<span class="neg">-'+o.amount.toFixed(2)+'</span></div>';
+    }).join('')||'<div class="muted">暂无茶水记录</div>';
+    el.innerHTML='<b>'+esc(d.name)+'（邀请码 '+esc(d.inviteCode)+'）</b>'
+      +'<div class="muted" style="margin-top:4px">流水池 ¥'+d.poolAmount.toFixed(2)+' · 创建于 '+fmtTime(d.createdAt)+'</div>'
+      +'<b style="display:block;margin-top:12px">存取流水（'+(d.operations||[]).length+'条）</b><div style="margin-top:6px">'+ops+'</div>'
+      +'<b style="display:block;margin-top:12px">茶水记录（'+(d.teaRecords||[]).length+'条）</b><div style="margin-top:6px">'+tea+'</div>'
+      +'<div style="margin-top:12px"><button class="secondary" onclick="show(document.getElementById(\'detail\'),false)">收起</button></div>';
+    el.scrollIntoView({behavior:'smooth'});
+  }).catch(function(e){msg('详情加载失败：'+e.message)})
+}
+
+function toggleAuto(){
+  if(document.getElementById('auto').checked){timer=setInterval(load,5000)}
+  else if(timer){clearInterval(timer);timer=null}
+}
+
+if(document.getElementById('key').value){load()}
+</script>
+</body>
+</html>

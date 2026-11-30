@@ -8,6 +8,9 @@ services:
       - "19721:19721"
     environment:
       - PORT=19721
+      # 房间状态管理页密钥：设置后浏览器打开 http://服务器IP:19721/admin?key=该密钥 随时查看房间状态
+      # 不设置则 /admin 与管理接口不可用
+      - ADMIN_KEY=${ADMIN_KEY:-}
     volumes:
       # 房间数据持久化（重启容器不丢房间）
       - ./scorer-data:/app/server/data

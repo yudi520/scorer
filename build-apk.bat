@@ -45,6 +45,7 @@ echo.
 echo [4/7] Prepare embedded Node project...
 mkdir "%NODEPROJ%"
 copy /Y "%SCORER%\server\embedded-server.js" "%NODEPROJ%\embedded-server.js"
+copy /Y "%SCORER%\server\admin.html" "%NODEPROJ%\admin.html"
 xcopy /E /I /Y "%SCORER%\dist\*" "%NODEPROJ%\dist\"
 
 echo const EmbeddedServer = require^('./embedded-server.js'^);> "%NODEPROJ%\main.js"
