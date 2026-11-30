@@ -29,3 +29,7 @@ docker-compose.yml
 
 # 部署脚本
 deploy.sh
+
+# 运行时房间数据（不应进入构建上下文）
+scorer-data
+server/data

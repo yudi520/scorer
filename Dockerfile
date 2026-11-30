@@ -5,7 +5,9 @@ WORKDIR /app
 
 # 先复制依赖清单，利用 Docker 层缓存
 COPY package.json package-lock.json ./
-RUN npm ci
+# BuildKit 缓存挂载：npm 下载缓存跨构建复用，依赖层失效时也无需重新下载全部包
+RUN --mount=type=cache,target=/root/.npm \
+    npm ci --prefer-offline --no-audit
 
 # 复制源码并构建 H5
 COPY . .
@@ -19,7 +21,8 @@ WORKDIR /app
 
 # 安装服务器依赖（ws）
 COPY server/package.json server/package-lock.json ./server/
-RUN cd server && npm ci --omit=dev
+RUN --mount=type=cache,target=/root/.npm \
+    cd server && npm ci --omit=dev --prefer-offline --no-audit
 
 # 复制服务器代码与状态页
 COPY server/embedded-server.js ./server/
