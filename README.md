@@ -109,6 +109,21 @@ APK 输出到项目根目录（`scorer.apk`，构建脚本自动从 cordova 输�
 └── deploy.sh             # 服务器一键部署脚本
 ```
 
+## 服务器房间状态查看（可选）
+
+设置环境变量 `ADMIN_KEY` 后，服务器提供只读的房间状态页与管理接口：
+
+```bash
+# 服务器上（compose 所在目录）
+ADMIN_KEY=你的密钥 bash deploy.sh
+# 或手动
+ADMIN_KEY=你的密钥 docker compose up -d --build
+```
+
+- **状态页**：浏览器打开 `http://服务器IP:19721/admin?key=你的密钥`，随时查看房间列表、在线成员、流水池金额、茶水统计，并可展开单房间完整流水明细（支持每 5 秒自动刷新）
+- **原始接口**：`GET /api/admin/rooms?key=...`（房间摘要）、`GET /api/admin/room?id=...&key=...`（单房间完整记录）
+- 未设置 `ADMIN_KEY` 时接口返回 404（默认关闭）；接口为只读，不含成员令牌，bot 不计入成员
+
 ## License
 
 [MIT](LICENSE)

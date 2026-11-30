@@ -64,6 +64,16 @@ docker compose down          # 停止
 curl http://127.0.0.1:19721/api/server-info   # 健康检查
 ```
 
+## 房间状态管理页（可选）
+
+设置 `ADMIN_KEY` 后可随时在浏览器查看房间状态：
+
+```bash
+ADMIN_KEY=你的密钥 bash deploy.sh   # 或 docker compose up -d --build 时带上该变量
+```
+
+浏览器打开 `http://服务器IP:19721/admin?key=你的密钥`：房间列表、在线成员、流水池、茶水统计、单房间流水明细，支持自动刷新。不设置密钥时该功能关闭；接口只读且不含成员令牌。
+
 ## 防火墙 / 安全组
 
 放行 TCP 端口（默认 19721）：
