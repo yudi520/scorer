@@ -107,13 +107,12 @@
     <b>3.</b> 点「一键打开」或「👑 房主窗口」「🧑 玩家N」按钮，窗口会<b>自动加入房间</b>，昵称自动带好<br />
     <b>4.</b> 若浏览器拦截了弹窗：点地址栏右侧的「弹窗已拦截」图标 → 始终允许，之后一键打开就正常了<br />
     <b>5.</b> 无痕浏览器测试：复制邀请链接 → 打开无痕窗口粘贴访问，输入昵称加入<br />
-    ⚠️ 房间数据在服务器内存里，重启服务器（关掉 bat 窗口）后房间消失；同名玩家会被拒绝冒名；玩家退出/断开即释放座位；房间 10 分钟无人在线自动清除
+    ⚠️ 房间数据已落盘到 server/data/，重启服务器后房间保留；同名玩家在缬时会被拒绝冒名；离线成员的座位保留 60 秒，房主座位长期保留；房间 10 分钟无人在线自动清除
   </div>
 </div>
 
 <script>
   let currentCode = "";
-  let hostId = "";
   let ws = null;
 
   function httpBase() {
@@ -159,7 +158,6 @@
       if (msg.type === "roomCreated") {
         clearTimeout(timeout);
         currentCode = msg.data.room.inviteCode;
-        hostId = msg.data.yourId || "";
         showResult();
         setStatus("房间创建成功！房间名：" + name, true);
         document.getElementById("createBtn").disabled = false;
@@ -191,7 +189,7 @@
     const btns = document.getElementById("playerBtns");
     btns.innerHTML = "";
 
-    // 房主窗口：携带房主身份 pid，以房主身份进入房间
+    // 房主窗口：以昵称「房主」进入，认领房主座位（服务器校验昵称与在线状态）
     const hostBtn = document.createElement("button");
     hostBtn.className = "player-btn host";
     hostBtn.textContent = "👑 房主窗口";
@@ -210,9 +208,7 @@
   }
 
   function hostUrl() {
-    let url = httpBase() + "/#/pages/index?code=" + currentCode + "&name=" + encodeURIComponent("房主");
-    if (hostId) url += "&pid=" + encodeURIComponent(hostId);
-    return url;
+    return httpBase() + "/#/pages/index?code=" + currentCode + "&name=" + encodeURIComponent("房主");
   }
 
   function playerUrl(index) {

@@ -69,51 +69,8 @@ echo [4/7] Copy ws dependency...
 if not exist "%NODEPROJ%\node_modules" mkdir "%NODEPROJ%\node_modules"
 xcopy /E /I /Y "%SCORER%\server\node_modules\ws\*" "%NODEPROJ%\node_modules\ws\"
 
-(
-echo window.__SCORER_EMBEDDED_RUNTIME__ = true;
-echo window.nodejsStarting = false;
-echo window.nodejsReady = false;
-echo window.nodejsServerReady = false;
-echo window.nodejsServerInfo = null;
-echo window.nodejsLastError = null;
-echo window.nodejsLastErrorMessage = '';
-echo document.addEventListener^('deviceready', function^(^) {
-echo   window.nodejsStarting = true;
-echo   window.nodejsServerReady = false;
-echo   window.nodejsLastError = null;
-echo   window.nodejsLastErrorMessage = '';
-echo   if ^(typeof nodejs === 'undefined'^) {
-echo     window.nodejsStarting = false;
-echo     window.nodejsLastErrorMessage = 'nodejs-mobile-cordova plugin not found';
-echo     document.dispatchEvent^(new CustomEvent^('nodejs-unavailable'^, { detail: { message: window.nodejsLastErrorMessage } }^)^);
-echo     console.error^('nodejs-mobile-cordova plugin not found'^);
-echo     return;
-echo   }
-echo   if ^(nodejs.channel ^&^& typeof nodejs.channel.on === 'function'^) {
-echo     nodejs.channel.on^('server-started', function^(msg^) {
-echo       window.nodejsServerReady = true;
-echo       window.nodejsServerInfo = msg;
-echo       document.dispatchEvent^(new CustomEvent^('nodejs-server-ready'^, { detail: msg }^)^);
-echo       console.log^('Embedded server reported ready', msg^);
-echo     }^);
-echo   }
-echo   nodejs.start^('main.js', function^(err^) {
-echo     window.nodejsStarting = false;
-echo     if ^(err^) {
-echo       window.nodejsLastError = err;
-echo       window.nodejsLastErrorMessage = err ^&^& err.message ? err.message : String^(err^);
-echo       console.error^('Failed to start Node.js:', err^);
-echo       document.dispatchEvent^(new CustomEvent^('nodejs-error'^, { detail: { message: window.nodejsLastErrorMessage } }^)^);
-echo       return;
-echo     }
-echo     window.nodejsReady = true;
-echo     window.nodejsLastError = null;
-echo     window.nodejsLastErrorMessage = '';
-echo     document.dispatchEvent^(new CustomEvent^('nodejs-ready'^)^);
-echo     console.log^('Node.js server started'^);
-echo   }^);
-echo } , false^);
-) > "%WWW%\start-nodejs.js"
+echo Sync start-nodejs.js from scripts\app-start-nodejs.js...
+copy /Y "%SCORER%\scripts\app-start-nodejs.js" "%WWW%\start-nodejs.js" >nul
 
 echo Inject scripts into index.html...
 node "%SCORER%\scripts\inject-cordova-head.js" "%WWW%\index.html"
@@ -206,11 +163,15 @@ if errorlevel 1 (
   exit /b 1
 )
 
-if exist "platforms\android\app\build\outputs\apk\debug\app-debug.apk" (
+set "APK_SOURCE=%CORDOVA%\platforms\android\app\build\outputs\apk\debug\app-debug.apk"
+set "APK_TARGET=%SCORER%\scorer.apk"
+
+if exist "%APK_SOURCE%" (
+  copy /Y "%APK_SOURCE%" "%APK_TARGET%" >nul
   echo.
   echo ========================================
   echo Build finished.
-  echo APK: %CORDOVA%\platforms\android\app\build\outputs\apk\debug\app-debug.apk
+  echo APK: %APK_TARGET%
   echo ========================================
 ) else (
   echo [ERROR] APK not found after build

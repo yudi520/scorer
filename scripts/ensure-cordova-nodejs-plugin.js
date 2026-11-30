@@ -164,15 +164,16 @@ function patchAndroidManifest(cordovaRoot) {
   }
 
   fs.writeFileSync(manifestPath, xml, 'utf8');
+  // 明文 HTTP/WS 白名单：远程服务器（如 http://IP:19721）也需要放行。
+  // networkSecurityConfig 存在时优先级高于 usesCleartextTraffic，
+  // 只白名单 localhost 会导致 APP 连远程服务器被系统拦截（网页端无此限制）
   ensureXmlFile(
     networkSecurityConfigPath,
     [
       '<?xml version="1.0" encoding="utf-8"?>',
       '<network-security-config>',
-      '  <domain-config cleartextTrafficPermitted="true">',
-      '    <domain includeSubdomains="true">localhost</domain>',
-      '    <domain includeSubdomains="true">127.0.0.1</domain>',
-      '  </domain-config>',
+      '  <base-config cleartextTrafficPermitted="true">',
+      '  </base-config>',
       '</network-security-config>',
       ''
     ].join('\n')

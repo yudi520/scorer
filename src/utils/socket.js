@@ -1,19 +1,25 @@
 const DEFAULT_SERVER_URL = "ws://localhost:19721";
 const CUSTOM_SERVER_KEY = "customServerUrl";
 
+// 断线重连：指数退避（1s 起，上限 30s），最多连续尝试 12 次后转离线
+const RECONNECT_BASE_DELAY = 1000;
+const RECONNECT_MAX_DELAY = 30000;
+const RECONNECT_MAX_ATTEMPTS = 12;
+
 class SocketService {
   constructor() {
     this.ws = null;
     this.listeners = new Map();
     this.reconnectTimer = null;
-    this.reconnectCount = 0;
-    this.maxReconnect = 5;
+    this.reconnectAttempt = 0;
     this.isConnected = false;
     this.pendingMessages = [];
     this.maxPendingMessages = 100;
     this.isConnecting = false;
     this.isFlushingPending = false;
-    this.useNativeWebSocket = false;
+    // 记录最近一次 joinRoom 载荷，重连成功后自动恢复房间身份
+    this.lastJoinPayload = null;
+    this.rejoinTimer = null;
 
     // 自动检测服务器地址
     this.serverUrl = this.autoDetectServerUrl();
@@ -96,12 +102,10 @@ class SocketService {
   autoDetectServerUrl() {
     const custom = this.getCustomServerUrl();
     if (custom) {
-      console.log("使用自定义服务器地址:", custom);
       return custom;
     }
 
     if (this.isEmbeddedRuntime()) {
-      console.log("检测到嵌入式运行环境，使用本地服务器:", DEFAULT_SERVER_URL);
       return DEFAULT_SERVER_URL;
     }
 
@@ -112,9 +116,7 @@ class SocketService {
       window.location.host
     ) {
       const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-      const host = window.location.host;
-      console.log("H5 模式，使用当前页面 host:", `${protocol}//${host}`);
-      return `${protocol}//${host}`;
+      return `${protocol}//${window.location.host}`;
     }
 
     return DEFAULT_SERVER_URL;
@@ -128,6 +130,22 @@ class SocketService {
     console.log("服务器地址已设置:", url);
   }
 
+  /**
+   * 本地事件：connectionState（connected/reconnecting/offline）、reconnected
+   */
+  emitLocal(type, data) {
+    const callbacks = this.listeners.get(type);
+    if (callbacks) {
+      callbacks.forEach((cb) => {
+        try {
+          cb(data);
+        } catch (err) {
+          console.error("本地事件回调执行错误:", err);
+        }
+      });
+    }
+  }
+
   connect(customUrl) {
     const customUrlFromStorage = this.getCustomServerUrl();
     const requestedUrl =
@@ -137,27 +155,11 @@ class SocketService {
         ? DEFAULT_SERVER_URL
         : requestedUrl;
 
-    // 调试输出
-    if (typeof window !== "undefined" && window.debugLog) {
-      window.debugLog("WebSocket.connect() 开始");
-      window.debugLog("目标 URL: " + serverUrl);
-      window.debugLog(
-        "embeddedRuntime: " + (this.isEmbeddedRuntime() ? "true" : "false"),
-      );
-    }
-
-    // I2: Check if already connected or connecting
     if (this.isConnected) {
-      if (typeof window !== "undefined" && window.debugLog) {
-        window.debugLog("✓ 已连接");
-      }
       return Promise.resolve();
     }
 
     if (this.isConnecting) {
-      if (typeof window !== "undefined" && window.debugLog) {
-        window.debugLog("✗ 正在连接中，复用进行中的连接");
-      }
       // 并发调用共享同一个连接中的 Promise（避免预连接与自动加入竞态互相拒绝）
       return (
         this._connectingPromise ||
@@ -181,9 +183,6 @@ class SocketService {
           if (retryTimer) {
             clearTimeout(retryTimer);
             retryTimer = null;
-          }
-          if (typeof window !== "undefined" && window.debugLog) {
-            window.debugLog("✗ 连接超时");
           }
           reject(new Error("Connection timeout"));
         }
@@ -209,14 +208,6 @@ class SocketService {
         return true;
       };
 
-      if (typeof window !== "undefined" && window.debugLog) {
-        window.debugLog("开始连接 WebSocket...");
-      }
-
-      console.log(
-        `尝试连接 WebSocket: ${serverUrl} (超时: ${timeoutDuration}ms)`,
-      );
-
       const attemptConnection = () => {
         if (settled) {
           return;
@@ -224,9 +215,6 @@ class SocketService {
 
         try {
           this.ws = new WebSocket(serverUrl);
-          if (typeof window !== "undefined" && window.debugLog) {
-            window.debugLog("WebSocket 对象已创建");
-          }
 
           this.ws.onopen = () => {
             if (!settled) {
@@ -234,13 +222,22 @@ class SocketService {
               cleanupRetryTimer();
               clearTimeout(timeoutId);
               console.log("WebSocket connected to:", serverUrl);
-              if (typeof window !== "undefined" && window.debugLog) {
-                window.debugLog("✓ WebSocket 连接成功");
-              }
               this.isConnected = true;
               this.isConnecting = false;
-              this.reconnectCount = 0;
+              this.reconnectAttempt = 0;
               this.flushPendingMessages();
+              this.emitLocal("connectionState", { state: "connected" });
+              // 若有房间身份，重连后自动恢复
+              if (this.lastJoinPayload) {
+                if (this.rejoinTimer) {
+                  clearTimeout(this.rejoinTimer);
+                }
+                this.rejoinTimer = setTimeout(() => {
+                  this.rejoinTimer = null;
+                  this.send({ type: "joinRoom", data: this.lastJoinPayload });
+                }, 200);
+              }
+              this.emitLocal("reconnected", { serverUrl });
               resolve();
             }
           };
@@ -248,7 +245,6 @@ class SocketService {
           this.ws.onmessage = (event) => {
             try {
               const message = JSON.parse(event.data);
-              console.log("收到 WebSocket 消息:", message);
               const callbacks = this.listeners.get(message.type);
               if (callbacks) {
                 callbacks.forEach((cb) => cb(message.data));
@@ -258,14 +254,9 @@ class SocketService {
             }
           };
 
-          this.ws.onerror = (err) => {
+          this.ws.onerror = () => {
             if (settled) {
               return;
-            }
-
-            console.error("WebSocket error:", err);
-            if (typeof window !== "undefined" && window.debugLog) {
-              window.debugLog("✗ WebSocket 错误: connection failed");
             }
 
             if (scheduleRetry("error")) {
@@ -280,32 +271,25 @@ class SocketService {
           };
 
           this.ws.onclose = () => {
-            console.log("WebSocket closed");
-            if (typeof window !== "undefined" && window.debugLog) {
-              window.debugLog("WebSocket 连接关闭");
-            }
-            this.isConnected = false;
-
-            if (!settled && scheduleRetry("close")) {
-              return;
-            }
-
             if (!settled) {
+              // 首次连接未成功
+              if (scheduleRetry("close")) {
+                return;
+              }
               settled = true;
               cleanupRetryTimer();
               clearTimeout(timeoutId);
               this.isConnecting = false;
-              this.autoReconnect();
-            } else {
-              this.isConnecting = false;
+              reject(new Error("WebSocket connection closed"));
+              return;
             }
+
+            // 连接建立后断开：自动重连（指数退避）
+            this.isConnected = false;
+            this.scheduleReconnect();
           };
         } catch (err) {
           if (!settled) {
-            if (typeof window !== "undefined" && window.debugLog) {
-              window.debugLog("✗ WebSocket 创建失败: " + err.message);
-            }
-
             if (scheduleRetry(`create failed: ${err.message}`)) {
               return;
             }
@@ -332,18 +316,65 @@ class SocketService {
     return connecting;
   }
 
-  autoReconnect() {
-    if (this.reconnectCount < this.maxReconnect) {
-      this.reconnectCount++;
-      console.log(
-        `Reconnecting... (${this.reconnectCount}/${this.maxReconnect})`,
-      );
-      this.reconnectTimer = setTimeout(() => {
-        // N3: Add error logging to autoReconnect catch block
-        this.connect().catch((err) => {
-          console.error("Auto-reconnect failed:", err);
-        });
-      }, 2000);
+  scheduleReconnect() {
+    if (this.reconnectTimer) {
+      return;
+    }
+
+    if (this.reconnectAttempt >= RECONNECT_MAX_ATTEMPTS) {
+      console.log("WebSocket 重连次数已达上限，进入离线状态");
+      this.emitLocal("connectionState", {
+        state: "offline",
+        attempt: this.reconnectAttempt,
+      });
+      return;
+    }
+
+    this.reconnectAttempt += 1;
+    const delay = Math.min(
+      RECONNECT_BASE_DELAY * Math.pow(2, this.reconnectAttempt - 1),
+      RECONNECT_MAX_DELAY,
+    );
+    console.log(
+      `WebSocket 断开，${delay}ms 后重连（第 ${this.reconnectAttempt} 次）`,
+    );
+    this.emitLocal("connectionState", {
+      state: "reconnecting",
+      attempt: this.reconnectAttempt,
+      delay,
+    });
+
+    this.reconnectTimer = setTimeout(() => {
+      this.reconnectTimer = null;
+      this.connect().catch((err) => {
+        console.log("重连失败:", err.message);
+        // connect 内部失败（超时/拒绝）后继续下一轮退避
+        this.scheduleReconnect();
+      });
+    }, delay);
+  }
+
+  /**
+   * 记录房间加入载荷并加入房间；断线重连成功后会自动重新加入
+   */
+  joinRoom(payload) {
+    this.lastJoinPayload = {
+      inviteCode: payload.inviteCode,
+      playerName: payload.playerName,
+      playerId: payload.playerId,
+      memberToken: payload.memberToken,
+    };
+    this.send({ type: "joinRoom", data: this.lastJoinPayload });
+  }
+
+  /**
+   * 离开房间后清除自动重连恢复用的身份载荷
+   */
+  clearJoinPayload() {
+    this.lastJoinPayload = null;
+    if (this.rejoinTimer) {
+      clearTimeout(this.rejoinTimer);
+      this.rejoinTimer = null;
     }
   }
 
@@ -356,11 +387,18 @@ class SocketService {
 
   off(type, callback) {
     const callbacks = this.listeners.get(type);
-    if (callbacks) {
+    if (!callbacks) {
+      return;
+    }
+    if (callback) {
       const index = callbacks.indexOf(callback);
       if (index > -1) {
         callbacks.splice(index, 1);
       }
+    } else {
+      // 页面卸载时调用 off(type) 不带回调：应移除该类型的全部监听，
+      // 否则已销毁页面的处理器会残留并响应其他房间的广播（串台）
+      this.listeners.delete(type);
     }
   }
 
@@ -369,47 +407,41 @@ class SocketService {
       try {
         const messageStr = JSON.stringify(data);
 
-        // 使用原生 WebSocket 发送
         if (this.ws && this.ws.readyState === WebSocket.OPEN) {
           this.ws.send(messageStr);
           return true;
         }
       } catch (err) {
         console.error("Send message error:", err);
-        // N1: If send fails during flush, don't re-queue to prevent infinite loop
         if (!bypassQueue) {
-          if (this.pendingMessages.length >= this.maxPendingMessages) {
-            // Drop oldest message when queue is full
-            this.pendingMessages.shift();
-            console.warn("Pending message queue full, dropped oldest message");
-          }
-          this.pendingMessages.push(data);
+          this.enqueuePending(data);
         }
         return false;
       }
     } else {
-      // I1: Limit pending messages to maxPendingMessages
-      // N1: Don't queue if bypassQueue is true (called from flush)
+      // 离线时入队，恢复连接后自动补发
       if (!bypassQueue) {
-        if (this.pendingMessages.length >= this.maxPendingMessages) {
-          // Drop oldest message when queue is full
-          this.pendingMessages.shift();
-          console.warn("Pending message queue full, dropped oldest message");
-        }
-        this.pendingMessages.push(data);
+        this.enqueuePending(data);
       }
       return false;
     }
   }
 
+  enqueuePending(data) {
+    if (this.pendingMessages.length >= this.maxPendingMessages) {
+      this.pendingMessages.shift();
+      console.warn("Pending message queue full, dropped oldest message");
+    }
+    this.pendingMessages.push(data);
+  }
+
   flushPendingMessages() {
-    // N1: Prevent re-entrancy and infinite loop
+    // 防止重入与无限循环
     if (this.isFlushingPending) {
       return;
     }
 
-    // N1: Clear the queue first, then iterate to prevent infinite loop if send() fails
-    const messages = this.pendingMessages.splice(0); // Creates a copy and clears the array
+    const messages = this.pendingMessages.splice(0);
 
     if (messages.length === 0) {
       return;
@@ -418,7 +450,6 @@ class SocketService {
     this.isFlushingPending = true;
 
     for (const msg of messages) {
-      // N1: Use bypassQueue flag to prevent re-queueing if send fails
       this.send(msg, true);
     }
 
@@ -426,30 +457,32 @@ class SocketService {
   }
 
   close() {
-    // I3: Complete cleanup - reset all state
+    // 完整清理：停止重连、清空状态
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
+    this.clearJoinPayload();
 
-    // 关闭原生 WebSocket
     if (this.ws) {
-      this.ws.close();
+      // 置空回调，避免触发自动重连
+      this.ws.onclose = null;
+      this.ws.onopen = null;
+      this.ws.onerror = null;
+      this.ws.onmessage = null;
+      try {
+        this.ws.close();
+      } catch (err) {
+        /* ignore */
+      }
       this.ws = null;
     }
 
-    // Clear all message listeners
-    this.listeners.clear();
-
-    // Clear pending messages
     this.pendingMessages = [];
-
-    // Reset reconnect state
-    this.reconnectCount = 0;
-
-    // Reset connection flags
+    this.reconnectAttempt = 0;
     this.isConnected = false;
     this.isConnecting = false;
+    this._connectingPromise = null;
   }
 }
 

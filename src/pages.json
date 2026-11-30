@@ -33,30 +33,6 @@
         "navigationBarBackgroundColor": "#FFFFFF",
         "navigationBarTextStyle": "white"
       }
-    },
-    {
-      "path": "pages/fund",
-      "style": {
-        "navigationBarTitleText": "资金管理",
-        "navigationBarBackgroundColor": "#1890ff",
-        "navigationBarTextStyle": "white"
-      }
-    },
-    {
-      "path": "pages/tea",
-      "style": {
-        "navigationBarTitleText": "茶水费用",
-        "navigationBarBackgroundColor": "#1890ff",
-        "navigationBarTextStyle": "white"
-      }
-    },
-    {
-      "path": "pages/settle",
-      "style": {
-        "navigationBarTitleText": "结算",
-        "navigationBarBackgroundColor": "#1890ff",
-        "navigationBarTextStyle": "white"
-      }
     }
   ],
   "globalStyle": {

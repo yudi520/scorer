@@ -28,6 +28,13 @@
             保存
           </button>
           <button
+            class="remote-btn test"
+            @tap="testRemoteServer"
+            :disabled="testing"
+          >
+            <text>{{ testing ? '测试中...' : '测试连接' }}</text>
+          </button>
+          <button
             class="remote-btn secondary"
             @tap="clearRemoteServer"
             v-if="remoteServerUrl"
@@ -35,6 +42,12 @@
             恢复默认
           </button>
         </view>
+        <text
+          class="remote-result"
+          :class="testOk ? 'result-ok' : 'result-fail'"
+          v-if="testResult"
+          >{{ testResult }}</text
+        >
         <text class="remote-current" v-if="effectiveServerUrl">
           下次连接使用：{{ effectiveServerUrl }}
         </text>
@@ -71,13 +84,19 @@
 <script>
 import socketService from '@/utils/socket.js';
 
+// APP 内嵌服务器的本机 HTTP 地址（embedded-server 默认端口）
+const EMBEDDED_HTTP = 'http://localhost:19721';
+
 export default {
   data() {
     return {
       serverRunning: false,
       serverInfo: null,
       remoteServerUrl: '',
-      effectiveServerUrl: ''
+      effectiveServerUrl: '',
+      testing: false,
+      testResult: '',
+      testOk: false
     };
   },
 
@@ -87,90 +106,147 @@ export default {
       this.remoteServerUrl = saved;
     }
     this.effectiveServerUrl = socketService.serverUrl || '';
+
+    // 注册内嵌服务器就绪监听（页面生命周期内仅一次）
+    if (typeof document !== 'undefined') {
+      this.onServerReady = (event) => {
+        this.markRunning(event && event.detail ? event.detail : null);
+      };
+      document.addEventListener('nodejs-server-ready', this.onServerReady);
+    }
+
     this.checkServerStatus();
   },
 
+  onShow() {
+    // 从创建页/房间页返回时刷新状态
+    this.checkServerStatus();
+  },
+
+  onUnload() {
+    if (typeof document !== 'undefined' && this.onServerReady) {
+      document.removeEventListener('nodejs-server-ready', this.onServerReady);
+      this.onServerReady = null;
+    }
+  },
+
   methods: {
+    // ---------- 内嵌服务器状态 ----------
     checkServerStatus() {
-      // APP 内嵌运行时：优先使用启动时推送的服务器信息
+      if (!socketService.isEmbeddedRuntime()) {
+        return;
+      }
+
+      // 1) 启动时已推送的信息（bridge 可用时立即可用）
       if (typeof window !== 'undefined' && window.nodejsServerInfo) {
-        this.serverRunning = true;
-        this.serverInfo = window.nodejsServerInfo;
+        this.markRunning(window.nodejsServerInfo);
         return;
       }
-      if (socketService.isEmbeddedRuntime()) {
-        // 内嵌服务器可能还在启动中，监听就绪事件
-        document.addEventListener('nodejs-server-ready', (event) => {
-          this.serverRunning = true;
-          this.serverInfo = event.detail || null;
-        }, { once: true });
+
+      // 2) HTTP 探测（不依赖 cordova-bridge；启动中会自动重试）
+      this.probeEmbeddedServer();
+    },
+
+    markRunning(info) {
+      this.serverRunning = true;
+      if (info && (info.lanUrl || info.lanIp)) {
+        this.serverInfo = info;
+      } else if (!this.serverInfo) {
+        this.getServerInfo();
+      }
+    },
+
+    probeEmbeddedServer(retry = 0) {
+      if (this.serverRunning && this.serverInfo) {
         return;
       }
-      // 检查服务器状态
       uni.request({
-        url: 'http://localhost:8080/api/server-info',
+        url: EMBEDDED_HTTP + '/api/server-info',
+        timeout: 2500,
         success: (res) => {
-          this.serverRunning = true;
-          this.serverInfo = res.data;
+          if (res.statusCode === 200 && res.data && (res.data.lanUrl || res.data.lanIp)) {
+            this.markRunning(res.data);
+          } else if (retry < 10 && !this.serverRunning) {
+            setTimeout(() => this.probeEmbeddedServer(retry + 1), 800);
+          } else {
+            this.fallbackRunningState();
+          }
         },
         fail: () => {
-          this.serverRunning = false;
+          if (retry < 10 && !this.serverRunning) {
+            setTimeout(() => this.probeEmbeddedServer(retry + 1), 800);
+          } else {
+            this.fallbackRunningState();
+          }
         }
       });
     },
 
-    startServer() {
-      // 在 Cordova 环境中启动服务器
-      // #ifdef APP-PLUS
-      if (window.nodejs) {
-        window.nodejs.start('main.js', () => {
-          console.log('Node.js 服务器已启动');
-          this.serverRunning = true;
-          this.getServerInfo();
+    // 探测反复失败但引擎确已启动（如旧版 APK 无 CORS 头）时，不再误报未启动
+    fallbackRunningState() {
+      if (!this.serverRunning && typeof window !== 'undefined' && window.nodejsReady) {
+        this.serverRunning = true;
+      }
+    },
 
-          // 监听服务器启动事件
-          window.nodejs.channel.on('server-started', (info) => {
-            console.log('服务器启动成功:', info);
-            this.serverInfo = info;
-          });
-        }, (err) => {
-          console.error('启动失败:', err);
-          uni.showToast({
-            title: '启动失败: ' + err,
-            icon: 'none'
-          });
+    startServer() {
+      // 运行时判断（APK 跑的是 H5 构建，编译期 #ifdef APP-PLUS 不会生效）
+      if (typeof window !== 'undefined' && window.nodejs) {
+        if (typeof window.nodejsReady !== 'undefined' && window.nodejsReady) {
+          uni.showToast({ title: '服务器已在运行', icon: 'none' });
+          this.probeEmbeddedServer();
+          return;
+        }
+
+        window.nodejs.start('main.js', (err) => {
+          if (err) {
+            const message = err && err.message ? err.message : String(err);
+            // 引擎已在运行（整页刷新后再次 start）视为成功
+            if (/already started/i.test(message)) {
+              this.afterStart();
+              return;
+            }
+            uni.showToast({ title: '启动失败: ' + message, icon: 'none' });
+            return;
+          }
+          this.afterStart();
         });
       } else {
         uni.showToast({
-          title: 'Node.js 插件未加载',
-          icon: 'none'
+          title: '网页端无需启动：部署服务器后用邀请链接加入（本地开发运行 npm run server）',
+          icon: 'none',
+          duration: 3000
         });
       }
-      // #endif
+    },
 
-      // #ifdef H5
-      // H5 环境：提示需要外部服务器
-      uni.showToast({
-        title: '请先启动 npm run server',
-        icon: 'none',
-        duration: 3000
-      });
-      // #endif
+    afterStart() {
+      this.serverRunning = true;
+      this.probeEmbeddedServer();
     },
 
     getServerInfo() {
       uni.request({
-        url: 'http://localhost:8080/api/server-info',
+        url: EMBEDDED_HTTP + '/api/server-info',
+        timeout: 2500,
         success: (res) => {
-          this.serverInfo = res.data;
+          if (res.data && (res.data.lanUrl || res.data.lanIp)) {
+            this.serverInfo = res.data;
+          }
         }
       });
     },
 
+    // ---------- 远程服务器 ----------
     saveRemoteServer() {
       const value = (this.remoteServerUrl || '').trim();
       if (!value) {
         uni.showToast({ title: '请输入服务器地址', icon: 'none' });
+        return;
+      }
+      const normalized = socketService.normalizeServerUrl(value);
+      if (!normalized) {
+        uni.showToast({ title: '地址格式不正确', icon: 'none' });
         return;
       }
       socketService.setCustomServerUrl(value);
@@ -178,10 +254,116 @@ export default {
       uni.showToast({ title: '已保存，下次连接生效', icon: 'success' });
     },
 
+    async testRemoteServer() {
+      const value = (this.remoteServerUrl || '').trim();
+      if (!value) {
+        uni.showToast({ title: '请输入服务器地址', icon: 'none' });
+        return;
+      }
+
+      const normalized = socketService.normalizeServerUrl(value);
+      if (!normalized) {
+        this.showTestResult(false, '地址格式不正确');
+        return;
+      }
+
+      const httpBase = normalized
+        .replace(/^wss:\/\//i, 'https://')
+        .replace(/^ws:\/\//i, 'http://');
+
+      this.testing = true;
+      this.testResult = '';
+
+      // 1) HTTP 探测 /api/server-info（验证端口可达 + 确认是计分器服务）
+      const http = await this.requestInfo(httpBase);
+
+      if (http && http.data && http.data.port) {
+        this.testing = false;
+        this.showTestResult(
+          true,
+          `✓ 连接成功：${http.data.lanUrl || httpBase}，可保存后加入房间`
+        );
+        return;
+      }
+
+      // 2) HTTP 不通时再试 WebSocket 握手（不受 CORS 限制；服务器经反代或旧版本时 HTTP 可能失败）
+      const ws = await this.probeWebSocket(normalized);
+      this.testing = false;
+      if (ws.ok) {
+        this.showTestResult(true, '✓ 连接成功（WebSocket 可用），可保存后加入房间');
+      } else {
+        const httpMsg = http ? http.errMsg : '未执行';
+        this.showTestResult(
+          false,
+          `✗ 连接失败。HTTP 探测: ${httpMsg}；WebSocket: ${ws.errMsg}。请检查地址与端口、服务器是否启动、防火墙是否放行，以及手机网络能否访问该服务器`
+        );
+      }
+    },
+
+    requestInfo(httpBase) {
+      return new Promise((resolve) => {
+        uni.request({
+          url: httpBase.replace(/\/+$/, '') + '/api/server-info',
+          timeout: 6000,
+          success: (res) => {
+            if (res.statusCode === 200 && res.data && res.data.port) {
+              resolve({ ok: true, data: res.data });
+            } else {
+              resolve({ ok: false, errMsg: 'HTTP ' + res.statusCode });
+            }
+          },
+          fail: (err) => resolve({
+            ok: false,
+            errMsg: err && err.errMsg ? err.errMsg : 'request:fail'
+          })
+        });
+      });
+    },
+
+    probeWebSocket(wsUrl) {
+      return new Promise((resolve) => {
+        let settled = false;
+        const done = (ok, errMsg) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          try { if (ws) ws.close(); } catch (e) { /* ignore */ }
+          resolve({ ok, errMsg: errMsg || '' });
+        };
+        const timer = setTimeout(() => done(false, '握手超时（6 秒无响应）'), 6000);
+        let ws = null;
+        try {
+          // H5 构建（含 APK WebView）优先用原生 WebSocket，行为最可预测
+          if (typeof window !== 'undefined' && typeof window.WebSocket === 'function') {
+            ws = new window.WebSocket(wsUrl);
+            ws.onopen = () => done(true);
+            ws.onerror = () => done(false, '握手失败（被拒绝或网络不可达）');
+          } else {
+            const task = uni.connectSocket({ url: wsUrl, complete: () => {} });
+            if (!task) {
+              done(false, '无法创建 WebSocket');
+              return;
+            }
+            ws = task;
+            task.onOpen(() => done(true));
+            task.onError(() => done(false, '握手失败'));
+          }
+        } catch (e) {
+          done(false, e && e.message ? e.message : '创建 WebSocket 异常');
+        }
+      });
+    },
+
+    showTestResult(ok, message) {
+      this.testOk = ok;
+      this.testResult = message;
+    },
+
     clearRemoteServer() {
       socketService.setCustomServerUrl(null);
       this.remoteServerUrl = '';
       this.effectiveServerUrl = socketService.serverUrl || '';
+      this.testResult = '';
       uni.showToast({ title: '已恢复默认服务器', icon: 'success' });
     },
 
@@ -302,7 +484,7 @@ export default {
   height: 75rpx;
   line-height: 75rpx;
   border-radius: 12rpx;
-  font-size: 28rpx;
+  font-size: 26rpx;
   font-weight: bold;
   border: none;
   padding: 0;
@@ -313,9 +495,30 @@ export default {
   color: #fff;
 }
 
+.remote-btn.test {
+  background: #e6fffb;
+  color: #08979c;
+}
+
 .remote-btn.secondary {
   background: #f0f2ff;
   color: #667eea;
+}
+
+.remote-result {
+  display: block;
+  font-size: 24rpx;
+  line-height: 36rpx;
+  margin-top: 15rpx;
+  word-break: break-all;
+}
+
+.remote-result.result-ok {
+  color: #52c41a;
+}
+
+.remote-result.result-fail {
+  color: #ff4d4f;
 }
 
 .remote-current {
@@ -384,7 +587,7 @@ export default {
 
 .step-item {
   display: block;
-  font-size: 24rpx;
+  font-size: 26rpx;
   color: #666;
   line-height: 40rpx;
   margin-bottom: 8rpx;

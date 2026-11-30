@@ -17,7 +17,7 @@
 | --- | --- |
 | `Dockerfile` | 多阶段构建 |
 | `.dockerignore` | 构建上下文裁剪（排除 node_modules / apk / 日志等） |
-| `docker-compose.yml` | 端口、健康检查、重启策略 |
+| `docker-compose.yml` | 端口、数据卷、健康检查、重启策略 |
 | `deploy.sh` | 服务器上的一键部署脚本 |
 
 ## 在服务器上部署
@@ -80,7 +80,7 @@ firewall-cmd --permanent --add-port=19721/tcp && firewall-cmd --reload
 
 ## 域名 + HTTPS（可选）
 
-房间数据保存在内存中，重启容器后房间清空（当前服务器设计即如此）。
+房间数据实时落盘到容器内 `/app/server/data`（compose 已挂载 `./scorer-data`），重启容器后房间自动恢复；仅解散或 10 分钟无人在线的房间会被清除。
 
 如需域名 + HTTPS，在服务器上用 Nginx 反代（WebSocket 升级头必须配置）：
 

@@ -30,6 +30,16 @@
             </view>
         </view>
 
+        <!-- 连接状态横幅 -->
+        <view class="conn-banner" v-if="connState !== 'connected'" :class="connState">
+            <text class="conn-dot"></text>
+            <text class="conn-text">{{
+                connState === "reconnecting"
+                    ? "连接已断开，正在自动重连..."
+                    : "当前离线，操作将在恢复连接后同步"
+            }}</text>
+        </view>
+
         <!-- 玩家横向滚动 -->
         <view class="players-bar">
             <scroll-view class="players-scroll-h" scroll-x>
@@ -77,6 +87,10 @@
                 <button class="pool-btn tea" @tap="showTeaModal">
                     <text class="btn-icon">🍵</text>
                     <text>茶水</text>
+                </button>
+                <button class="pool-btn settle" @tap="calculateSettle">
+                    <text class="btn-icon">📊</text>
+                    <text>结算</text>
                 </button>
             </view>
         </view>
@@ -393,6 +407,84 @@
             </view>
         </view>
 
+        <!-- 结算结果弹窗 -->
+        <view class="modal-overlay" v-if="showSettlement" @tap="hideSettlement">
+            <view class="modal-container settle-modal-container" @tap.stop>
+                <view class="modal-header">
+                    <text class="modal-title">结算结果</text>
+                    <view class="modal-close" @tap="hideSettlement">
+                        <text>✕</text>
+                    </view>
+                </view>
+                <view class="settle-body">
+                    <view class="settle-summary">
+                        <view class="settle-summary-item">
+                            <text class="ss-label">流水池</text>
+                            <text class="ss-value">¥{{
+                                (settlement.poolAmount || 0).toFixed(2)
+                            }}</text>
+                        </view>
+                        <view class="settle-summary-item">
+                            <text class="ss-label">茶水总额</text>
+                            <text class="ss-value">¥{{
+                                (settlement.totalTeaFee || 0).toFixed(2)
+                            }}</text>
+                        </view>
+                        <view class="settle-summary-item">
+                            <text class="ss-label">人均茶水</text>
+                            <text class="ss-value">¥{{
+                                (settlement.teaFeePerPlayer || 0).toFixed(2)
+                            }}</text>
+                        </view>
+                    </view>
+                    <view class="settle-rows">
+                        <view class="settle-row settle-row-head">
+                            <text class="sr-name">成员</text>
+                            <text class="sr-num">存取</text>
+                            <text class="sr-num">垫茶水</text>
+                            <text class="sr-num">分摊</text>
+                            <text class="sr-num">净额</text>
+                        </view>
+                        <view
+                            class="settle-row"
+                            v-for="item in settlement.settlements || []"
+                            :key="item.playerId"
+                        >
+                            <text class="sr-name">{{ item.playerName }}</text>
+                            <text class="sr-num">{{
+                                item.operationTotal.toFixed(2)
+                            }}</text>
+                            <text class="sr-num">{{
+                                item.teaPaid.toFixed(2)
+                            }}</text>
+                            <text class="sr-num">{{
+                                item.teaFeeShare.toFixed(2)
+                            }}</text>
+                            <text
+                                class="sr-num sr-net"
+                                :class="
+                                    item.netAmount >= 0
+                                        ? 'positive'
+                                        : 'negative'
+                                "
+                                >{{ item.netAmount >= 0 ? "+" : "" }}{{
+                                    item.netAmount.toFixed(2)
+                                }}</text
+                            >
+                        </view>
+                    </view>
+                    <text class="settle-note"
+                        >净额 = 存取总额 + 垫付茶水 − 人均茶水；正数表示应得，负数表示应付</text
+                    >
+                </view>
+                <view class="modal-footer">
+                    <button class="modal-btn confirm" @tap="hideSettlement">
+                        知道了
+                    </button>
+                </view>
+            </view>
+        </view>
+
         <!-- 房间菜单 -->
         <view class="modal-overlay" v-if="showMenu" @tap="hideRoomMenu">
             <view class="menu-container" @tap.stop>
@@ -501,6 +593,10 @@ export default {
             playerColors: {}, // 存储玩家颜色映射
             serverAddress: "",
             serverCopyAddress: "",
+            // 连接状态：connected / reconnecting / offline
+            connState: "connected",
+            showSettlement: false,
+            settlement: {},
         };
     },
 
@@ -581,6 +677,8 @@ export default {
         socketService.off("error");
         socketService.off("roomDissolved");
         socketService.off("roomReset");
+        socketService.off("settlementCalculated");
+        socketService.off("connectionState");
     },
 
     methods: {
@@ -677,30 +775,47 @@ export default {
         },
 
         setupListeners() {
+            socketService.on("connectionState", (data) => {
+                this.connState = data && data.state ? data.state : "connected";
+            });
+
             socketService.on("fundAdded", (data) => {
+                if (!data || data.roomId !== this.room.id) return;
                 this.poolAmount = data.poolAmount;
+                if (data.room) {
+                    this.room = data.room;
+                    this.initPlayerAvatars();
+                }
                 this.operations.unshift(data.operation);
                 this.updateRoomStorage();
             });
 
             socketService.on("fundSubtracted", (data) => {
+                if (!data || data.roomId !== this.room.id) return;
                 this.poolAmount = data.poolAmount;
+                if (data.room) {
+                    this.room = data.room;
+                    this.initPlayerAvatars();
+                }
                 this.operations.unshift(data.operation);
                 this.updateRoomStorage();
             });
 
             socketService.on("teaFeeAdded", (data) => {
-                // 茶水费添加两条操作记录
-                if (data.playerOperation) {
-                    this.operations.unshift(data.playerOperation);
+                if (!data || data.roomId !== this.room.id) return;
+                if (data.room) {
+                    this.room = data.room;
+                    this.initPlayerAvatars();
                 }
-                if (data.teaOperation) {
-                    this.operations.unshift(data.teaOperation);
+                // 茶水记录展示在操作列表中（不走流水池）
+                if (data.teaRecord) {
+                    this.operations.unshift(data.teaRecord);
                 }
                 this.updateRoomStorage();
             });
 
             socketService.on("playerJoined", (data) => {
+                if (!data || !data.room || data.room.id !== this.room.id) return;
                 if (data && data.room) {
                     this.room = data.room;
                     this.initPlayerAvatars();
@@ -724,6 +839,7 @@ export default {
             });
 
             socketService.on("playerLeft", (data) => {
+                if (!data || !data.room || data.room.id !== this.room.id) return;
                 if (data && data.room) {
                     this.room = data.room;
                     this.initPlayerAvatars();
@@ -769,6 +885,7 @@ export default {
 
             socketService.on("roomJoined", (data) => {
                 // 页面刷新后重连/重新加入时，用服务器最新房间数据刷新页面
+                if (!data || !data.room || data.room.id !== this.room.id) return;
                 if (data && data.room && data.yourId) {
                     this.room = data.room;
                     this.initPlayerAvatars();
@@ -785,13 +902,22 @@ export default {
                             this.room.inviteCode,
                             data.yourId,
                             me.name,
+                            data.yourToken,
                         );
                         this.playerName = me.name;
                     }
                 }
             });
 
+            socketService.on("settlementCalculated", (data) => {
+                if (!data || !data.settlements) return;
+                if (data.roomId && data.roomId !== this.room.id) return;
+                this.settlement = data;
+                this.showSettlement = true;
+            });
+
             socketService.on("roomDissolved", (data) => {
+                if (data && data.roomId && data.roomId !== this.room.id) return;
                 console.log("收到房间解散通知");
                 removeRecentRoom(this.room.inviteCode || data?.inviteCode);
                 clearCurrentRoom();
@@ -806,7 +932,7 @@ export default {
             });
 
             socketService.on("roomReset", (data) => {
-                if (!data?.room) {
+                if (!data?.room || data.room.id !== this.room.id) {
                     return;
                 }
 
@@ -829,19 +955,17 @@ export default {
         },
 
         // 页面刷新后 socket 已断开：重连并按本地身份回到房间
-        // （非房主刷新时座位已在断开时释放，这里会以原昵称重新加入）
+        // （宽限期内重连保留座位；超时则以原昵称重新加入）
         ensureConnection() {
             const identity = getPlayerIdentity(this.room.inviteCode);
             socketService
                 .connect()
                 .then(() => {
-                    socketService.send({
-                        type: "joinRoom",
-                        data: {
-                            inviteCode: this.room.inviteCode,
-                            playerName: this.playerName,
-                            playerId: identity ? identity.playerId : undefined,
-                        },
+                    socketService.joinRoom({
+                        inviteCode: this.room.inviteCode,
+                        playerName: this.playerName,
+                        playerId: identity ? identity.playerId : undefined,
+                        memberToken: identity ? identity.token : undefined,
                     });
                 })
                 .catch((err) => {
@@ -874,7 +998,10 @@ export default {
             }
 
             const requestUrl = socketService.isEmbeddedRuntime()
-                ? "http://localhost:8080/api/server-info"
+                ? (socketService.serverUrl || "ws://localhost:19721").replace(
+                      /^ws:/i,
+                      "http:"
+                  )
                 : `${window.location.origin}/api/server-info`;
 
             const tryLoad = (retryCount = 0) => {
@@ -1058,6 +1185,7 @@ export default {
                     roomId: this.room.id,
                 },
             });
+            socketService.clearJoinPayload();
 
             removeRecentRoom(this.room.inviteCode);
             clearCurrentRoom();
@@ -1157,6 +1285,8 @@ export default {
                     roomId: this.room.id,
                 },
             });
+            // 退出后不再自动重连恢复房间身份
+            socketService.clearJoinPayload();
 
             // 清除本房间身份与本地缓存
             removePlayerIdentity(code);
@@ -1167,6 +1297,19 @@ export default {
             setTimeout(() => {
                 uni.redirectTo({ url: "/pages/index" });
             }, 1200);
+        },
+
+        calculateSettle() {
+            socketService.send({
+                type: "calculateSettlement",
+                data: {
+                    roomId: this.room.id,
+                },
+            });
+        },
+
+        hideSettlement() {
+            this.showSettlement = false;
         },
 
         showResetConfirm() {
@@ -2000,5 +2143,146 @@ export default {
 
 .menu-text {
     font-weight: 500;
+}
+
+/* 连接状态横幅 */
+.conn-banner {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 12rpx;
+    padding: 14rpx 30rpx;
+    font-size: 24rpx;
+}
+
+.conn-banner.reconnecting {
+    background: #fff7e6;
+    color: #d46b08;
+}
+
+.conn-banner.offline {
+    background: #fff1f0;
+    color: #ff4d4f;
+}
+
+.conn-dot {
+    width: 14rpx;
+    height: 14rpx;
+    border-radius: 50%;
+    background: currentColor;
+    animation: connPulse 1.2s infinite;
+}
+
+@keyframes connPulse {
+    0%,
+    100% {
+        opacity: 1;
+    }
+    50% {
+        opacity: 0.3;
+    }
+}
+
+/* 结算按钮 */
+.pool-btn.settle {
+    background: rgba(255, 255, 255, 0.2);
+    color: #fff;
+    border: 2rpx solid rgba(255, 255, 255, 0.5);
+}
+
+/* 结算弹窗 */
+.settle-modal-container {
+    max-height: 80vh;
+}
+
+.settle-body {
+    padding: 24rpx 30rpx;
+    overflow-y: auto;
+}
+
+.settle-summary {
+    display: flex;
+    gap: 16rpx;
+    margin-bottom: 24rpx;
+}
+
+.settle-summary-item {
+    flex: 1;
+    background: #f5f7fa;
+    border-radius: 12rpx;
+    padding: 16rpx 12rpx;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6rpx;
+}
+
+.ss-label {
+    font-size: 22rpx;
+    color: #888;
+}
+
+.ss-value {
+    font-size: 28rpx;
+    font-weight: bold;
+    color: #333;
+}
+
+.settle-rows {
+    border-radius: 12rpx;
+    overflow: hidden;
+    border: 1rpx solid #eef0f4;
+}
+
+.settle-row {
+    display: flex;
+    align-items: center;
+    padding: 16rpx 16rpx;
+    border-bottom: 1rpx solid #eef0f4;
+    background: #fff;
+}
+
+.settle-row:last-child {
+    border-bottom: none;
+}
+
+.settle-row-head {
+    background: #f5f7fa;
+    font-size: 22rpx;
+    color: #888;
+}
+
+.sr-name {
+    flex: 1.4;
+    font-size: 24rpx;
+    color: #333;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.sr-num {
+    flex: 1;
+    text-align: right;
+    font-size: 24rpx;
+    color: #555;
+}
+
+.sr-net.positive {
+    color: #52c41a;
+    font-weight: bold;
+}
+
+.sr-net.negative {
+    color: #ff4d4f;
+    font-weight: bold;
+}
+
+.settle-note {
+    display: block;
+    margin-top: 16rpx;
+    font-size: 20rpx;
+    color: #999;
+    line-height: 1.5;
 }
 </style>

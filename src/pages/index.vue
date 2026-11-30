@@ -201,7 +201,6 @@
 </template>
 
 <script>
-import localDataService from "@/utils/localDataService.js";
 import socketService from "@/utils/socket.js";
 import {
     getRecentRooms,
@@ -272,87 +271,20 @@ export default {
     },
 
     onUnload() {
-        localDataService.off("roomJoined");
-        localDataService.off("roomCreated");
-        localDataService.off("error");
-
         // 清理 WebSocket 监听器（所有模式）
-        socketService.off("roomCreated");
         socketService.off("roomJoined");
         socketService.off("error");
+        socketService.off("connectionState");
     },
 
     methods: {
         setupListeners() {
-            localDataService.on("roomJoined", (data) => {
-                console.log("收到 roomJoined 事件:", data);
-                this.isJoining = false;
-                uni.hideLoading();
-
-                if (data && data.room) {
-                    uni.setStorageSync("currentRoom", data.room);
-                    this.recentRooms = saveRecentRoom(data.room);
-                    const navUrl =
-                        "/pages/room?code=" + data.room.inviteCode;
-                    if (this._cameFromLink) {
-                        uni.redirectTo({ url: navUrl });
-                    } else {
-                        uni.navigateTo({ url: navUrl });
-                    }
-                } else {
-                    uni.showToast({ title: "加入失败，请重试", icon: "none" });
-                }
-            });
-
-            localDataService.on("roomCreated", (data) => {
-                console.log("收到 roomCreated 事件:", data);
-                uni.hideLoading();
-
-                if (data && data.room) {
-                    uni.setStorageSync("currentRoom", data.room);
-                    this.recentRooms = saveRecentRoom(data.room);
-                    uni.navigateTo({ url: "/pages/room" });
-                }
-            });
-
-            localDataService.on("error", (data) => {
-                console.log("收到 error 事件:", data);
-                this.isJoining = false;
-                uni.hideLoading();
-
-                if (data && data.message) {
-                    uni.showToast({
-                        title: data.message,
-                        icon: "none",
-                        duration: 2500,
-                    });
-                }
-            });
-
-            // 监听 WebSocket 消息（所有模式都支持）
-            socketService.on("roomCreated", (data) => {
-                console.log("收到 WebSocket roomCreated 事件:", data);
-                uni.hideLoading();
-
-                if (data && data.room) {
-                    uni.setStorageSync("currentRoom", data.room);
-                    if (data.yourId) {
-                        savePlayerIdentity(
-                            data.room.inviteCode,
-                            data.yourId,
-                        );
-                    }
-                    this.recentRooms = saveRecentRoom(data.room);
-                    uni.navigateTo({
-                        url: "/pages/room?code=" + data.room.inviteCode,
-                    });
-                } else {
-                    uni.showToast({ title: "创建失败，请重试", icon: "none" });
-                }
-            });
-
             socketService.on("roomJoined", (data) => {
-                console.log("收到 WebSocket roomJoined 事件:", data);
+                // 仅响应本页发起的加入（confirmJoin 置位）。
+                // 房间页重连后的自动 rejoin 回包也会到达这里（共享同一连接），
+                // 不加守卫会重复导航出第二个房间页，并参与跨房间写存储
+                if (!this.isJoining) return;
+
                 this.isJoining = false;
                 uni.hideLoading();
 
@@ -362,12 +294,13 @@ export default {
                     const me = (data.room.players || []).find(
                         (p) => p.id === data.yourId,
                     );
-                    // 保存身份（服务器分配的成员 id + 昵称），重连时防冒名
+                    // 保存身份（服务器分配的成员 id + 昵称 + 令牌），重连时防冒名
                     if (data.yourId) {
                         savePlayerIdentity(
                             data.room.inviteCode,
                             data.yourId,
                             me ? me.name : "",
+                            data.yourToken,
                         );
                     }
                     uni.setStorageSync(
@@ -391,7 +324,9 @@ export default {
             });
 
             socketService.on("error", (data) => {
-                console.log("收到 WebSocket error 事件:", data);
+                // 仅处理本页加入流程产生的错误；其他页面的操作错误不在这展示
+                if (!this.isJoining && !this.showModal) return;
+
                 this.isJoining = false;
                 uni.hideLoading();
 
@@ -503,17 +438,18 @@ export default {
                 playerName: nickname,
             });
 
-            // 携带已有身份（服务器分配的成员 id），防冒名 + 支持断线重连
+            // 携带已有身份（服务器签发的成员 id + 令牌），防冒名 + 支持断线重连
             // 仅当身份记录的昵称与本次输入一致时才携带（否则视为新人加入）
-            const identity = this._linkPid
-                ? { playerId: this._linkPid }
-                : getPlayerIdentity(code);
-            const playerId =
+            const identity = getPlayerIdentity(code);
+            const identityUsable =
                 identity &&
                 identity.playerId &&
-                (!identity.name || identity.name === nickname)
-                    ? identity.playerId
-                    : null;
+                identity.token &&
+                (!identity.name || identity.name === nickname);
+            const playerId = identityUsable ? identity.playerId : undefined;
+            const memberToken = identityUsable
+                ? identity.token
+                : undefined;
 
             // 运行时检测是否在 Cordova 环境
             const isEmbeddedRuntime = socketService.isEmbeddedRuntime();
@@ -530,16 +466,13 @@ export default {
 
             // 延迟执行（Cordova 环境需要等待 Node.js 服务器启动）
             setTimeout(() => {
-                console.log("开始连接 WebSocket...");
+                // joinRoom 记录身份载荷：断线重连成功后自动恢复房间身份
                 const sendJoin = () => {
-                    console.log("WebSocket 连接成功，发送加入房间消息");
-                    socketService.send({
-                        type: "joinRoom",
-                        data: {
-                            inviteCode: code,
-                            playerName: nickname,
-                            playerId: playerId || undefined,
-                        },
+                    socketService.joinRoom({
+                        inviteCode: code,
+                        playerName: nickname,
+                        playerId,
+                        memberToken,
                     });
                 };
                 // 预连接可能偶发断开导致本次 connect 被拒，失败时自动重试
@@ -616,14 +549,6 @@ export default {
                     if (res.confirm) {
                         // 从最近列表中删除
                         this.recentRooms = removeRecentRoom(room.inviteCode);
-
-                        // 从本地服务中删除（如果是本地房间）
-                        // #ifndef H5
-                        if (room.id && localDataService.getRoom(room.id)) {
-                            localDataService.rooms.delete(room.id);
-                        }
-                        // #endif
-
                         uni.showToast({ title: "已删除", icon: "success" });
                     }
                 },

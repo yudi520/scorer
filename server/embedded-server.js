@@ -1,13 +1,28 @@
 /**
- * 嵌入式服务器 - 简化版
- * 提供 WebSocket 和 HTTP 静态文件服务
+ * 嵌入式服务器 v2
+ * - HTTP 静态文件 + WebSocket 同端口
+ * - 成员令牌鉴权：操作身份以服务端连接绑定为准，忽略客户端自报身份
+ * - 房主权限：清零/解散仅房主可操作
+ * - 金额校验：有限数、两位小数、(0, 1000000]，取出不得使流水池为负
+ * - 断线宽限：非房主断线 60 秒内保留座位，重连自动回归
+ * - 结算：茶水独立记账（不走流水池），净额 = 存取总额 + 垫付茶水 - 人均茶水
+ * - 持久化：房间变更防抖落盘 JSON（原子写入），重启自动恢复
  */
 
 const http = require("http");
 const fs = require("fs");
 const os = require("os");
 const path = require("path");
+const crypto = require("crypto");
 const WebSocket = require("ws");
+
+const PROTOCOL_VERSION = 2;
+const MEMBER_GRACE_MS = 60 * 1000; // 非房主断线座位宽限
+const ROOM_GC_MS = 10 * 60 * 1000; // 无人在线房间自动清除
+const SAVE_DEBOUNCE_MS = 500;
+const MAX_AMOUNT = 1000000;
+const MAX_PLAYERS = 50;
+const HEARTBEAT_MS = 30 * 1000;
 
 let cordovaBridge = null;
 try {
@@ -16,16 +31,70 @@ try {
   // Local Node runs do not expose the Cordova bridge module.
 }
 
+function generateId() {
+  return `${Date.now()}-${crypto.randomBytes(4).toString("hex")}`;
+}
+
+function generateToken() {
+  return crypto.randomBytes(24).toString("hex");
+}
+
+function generateInviteCode() {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  let code = "";
+  for (let i = 0; i < 6; i++) {
+    code += chars.charAt(Math.floor(Math.random() * chars.length));
+  }
+  return code;
+}
+
+/** 金额校验：返回保留两位小数的正数，非法返回 null */
+function sanitizeAmount(value) {
+  const n = Math.round(Number(value) * 100) / 100;
+  if (!Number.isFinite(n) || n <= 0 || n > MAX_AMOUNT) {
+    return null;
+  }
+  return n;
+}
+
+function clampText(value, max) {
+  const s = String(value === undefined || value === null ? "" : value).trim();
+  return s.slice(0, max);
+}
+
+/** 去掉成员上的瞬态字段（token / disconnectTimer），用于广播与落盘 */
+function stripPlayer(player) {
+  const { token, disconnectTimer, ...rest } = player;
+  return rest;
+}
+
+function stripRoom(room) {
+  return {
+    ...room,
+    players: (room.players || []).map(stripPlayer),
+  };
+}
+
+function amountsEqual(a, b) {
+  return Math.abs(a - b) < 0.005;
+}
+
 class EmbeddedServer {
   constructor() {
     this.httpServer = null;
     this.wsServer = null;
+    this.heartbeatTimer = null;
     this.port = process.env.PORT ? parseInt(process.env.PORT, 10) : 19721;
     this.rooms = new Map();
     // 房间 → 已连接的客户端（用于按房间定向广播与在线判定）
     this.roomClients = new Map();
     // 无人在线房间的自动清除定时器
     this.roomGCTimers = new Map();
+    // 房间落盘防抖定时器
+    this.saveTimers = new Map();
+    this.dataDir = process.env.SCORER_DATA_DIR
+      ? path.resolve(process.env.SCORER_DATA_DIR)
+      : path.join(__dirname, "data");
     this.staticRoot = this.resolveStaticRoot();
   }
 
@@ -51,6 +120,8 @@ class EmbeddedServer {
    */
   start() {
     try {
+      this.loadRooms();
+
       // 创建 HTTP 服务器
       this.httpServer = http.createServer((req, res) => {
         this.handleHttpRequest(req, res);
@@ -63,11 +134,31 @@ class EmbeddedServer {
         this.handleWebSocketConnection(ws, req);
       });
 
+      // 心跳：清理僵死连接，让断线宽限/GC 按预期工作
+      this.heartbeatTimer = setInterval(() => {
+        if (!this.wsServer) return;
+        this.wsServer.clients.forEach((ws) => {
+          if (ws.isAlive === false) {
+            ws.terminate();
+            return;
+          }
+          ws.isAlive = false;
+          try {
+            ws.ping();
+          } catch (err) {
+            /* ignore */
+          }
+        });
+      }, HEARTBEAT_MS);
+
       // 启动监听
       this.httpServer.listen(this.port, "0.0.0.0", () => {
         const serverInfo = this.getServerInfo();
         console.log("✅ 服务器已启动在端口", this.port);
         console.log("📝 访问地址: http://localhost:" + this.port);
+        console.log(
+          `📦 房间数据目录: ${this.dataDir}（已恢复 ${this.rooms.size} 个房间）`,
+        );
 
         // 通知 Cordova 前端服务器已启动
         try {
@@ -169,26 +260,28 @@ class EmbeddedServer {
   }
 
   /**
-   * 处理 API 请求
+   * 处理 API 请求（仅保留 server-info，房间数据不再对外公开）
    */
   handleApiRequest(req, res) {
     const url = req.url.substring(5); // 移除 '/api/'
-    const [path, query] = url.split("?");
+    const [path] = url.split("?");
 
     res.setHeader("Content-Type", "application/json");
+    // APP WebView（https://localhost 源）与外部工具跨域访问 API 必需；
+    // 没有 CORS 头时，内嵌状态探测与测试连接的 HTTP 阶段会被浏览器拦截
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    if (req.method === "OPTIONS") {
+      res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
+      res.writeHead(204);
+      res.end();
+      return;
+    }
 
     switch (path) {
       case "server-info":
         const info = this.getServerInfo(req);
         res.writeHead(200);
         res.end(JSON.stringify(info));
-        break;
-
-      case "rooms":
-        if (req.method === "GET") {
-          res.writeHead(200);
-          res.end(JSON.stringify(Array.from(this.rooms.values())));
-        }
         break;
 
       default:
@@ -247,24 +340,30 @@ class EmbeddedServer {
    * 处理 WebSocket 连接
    */
   handleWebSocketConnection(ws, req) {
-    console.log("新客户端连接:", req.socket.remoteAddress);
-
     ws.isAlive = true;
     ws.on("pong", () => {
       ws.isAlive = true;
     });
 
     ws.on("message", (data) => {
+      let message = null;
       try {
-        const message = JSON.parse(data);
+        message = JSON.parse(data);
+      } catch (err) {
+        return;
+      }
+      if (!message || typeof message.type !== "string") {
+        return;
+      }
+      try {
         this.handleMessage(ws, message);
       } catch (err) {
-        console.error("消息解析错误:", err);
+        console.error("处理消息失败:", err);
+        this.sendError(ws, "服务器处理请求失败，请重试");
       }
     });
 
     ws.on("close", () => {
-      console.log("客户端断开连接");
       this.handleDisconnect(ws);
     });
 
@@ -272,48 +371,87 @@ class EmbeddedServer {
     ws.send(
       JSON.stringify({
         type: "connected",
-        data: { message: "已连接到服务器" },
+        data: { message: "已连接到服务器", protocolVersion: PROTOCOL_VERSION },
       }),
     );
+  }
+
+  send(ws, type, data) {
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.send(JSON.stringify({ type, data }));
+    }
+  }
+
+  sendError(ws, message) {
+    this.send(ws, "error", { message });
   }
 
   /**
    * 将客户端绑定到房间（定向广播与在线判定用）
    */
-  bindClientToRoom(ws, roomId, playerId) {
+  bindClientToRoom(ws, roomId, playerId, memberToken) {
     // 有人加入时取消房间的自动清除
     if (this.roomGCTimers.has(roomId)) {
       clearTimeout(this.roomGCTimers.get(roomId));
       this.roomGCTimers.delete(roomId);
     }
 
+    // 同一成员的旧连接让位：解绑其房间信息，避免旧连接断开时误触发座位宽限
+    const clients = this.roomClients.get(roomId);
+    if (clients) {
+      for (const client of clients) {
+        if (client.playerId === playerId && client !== ws) {
+          client.roomId = null;
+          client.playerId = null;
+          client.memberToken = null;
+          clients.delete(client);
+        }
+      }
+    }
+
     ws.roomId = roomId;
     ws.playerId = playerId;
+    ws.memberToken = memberToken || null;
     if (!this.roomClients.has(roomId)) {
       this.roomClients.set(roomId, new Set());
-    }
-    // 同一浏览器重复连接时，清理同房间的旧连接
-    for (const client of this.roomClients.get(roomId)) {
-      if (client.playerId === playerId && client !== ws) {
-        this.roomClients.get(roomId).delete(client);
-      }
     }
     this.roomClients.get(roomId).add(ws);
   }
 
   /**
-   * 将客户端从房间解绑
+   * 成员是否有活跃连接在线
    */
+  isMemberOnline(roomId, playerId) {
+    const clients = this.roomClients.get(roomId);
+    if (!clients) return false;
+    for (const client of clients) {
+      if (client.playerId === playerId && client.readyState === WebSocket.OPEN) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * 清除成员的断线宽限定时器
+   */
+  clearGraceTimer(member) {
+    if (member && member.disconnectTimer) {
+      clearTimeout(member.disconnectTimer);
+      member.disconnectTimer = null;
+    }
+  }
+
   handleMessage(ws, message) {
     const { type, data } = message;
 
     switch (type) {
       case "createRoom":
-        this.createRoom(ws, data);
+        this.createRoom(ws, data || {});
         break;
 
       case "joinRoom":
-        this.joinRoom(ws, data);
+        this.joinRoom(ws, data || {});
         break;
 
       case "leaveRoom":
@@ -321,57 +459,108 @@ class EmbeddedServer {
         break;
 
       case "addFund":
-        this.addFund(ws, data);
+        this.addFund(ws, data || {});
         break;
 
       case "subtractFund":
-        this.subtractFund(ws, data);
+        this.subtractFund(ws, data || {});
         break;
 
       case "addTeaFee":
-        this.addTeaFee(ws, data);
+        this.addTeaFee(ws, data || {});
         break;
 
       case "calculateSettlement":
-        this.calculateSettlement(ws, data);
+        this.calculateSettlement(ws, data || {});
         break;
 
       case "dissolveRoom":
-        this.dissolveRoom(ws, data);
+        this.dissolveRoom(ws, data || {});
         break;
 
       case "resetRoom":
-        this.resetRoom(ws, data);
+        this.resetRoom(ws, data || {});
         break;
 
       default:
-        console.log("未知消息类型:", type);
+        this.sendError(ws, "未知消息类型");
     }
+  }
+
+  /**
+   * 获取当前连接绑定的成员与房间；未绑定（未加入房间）返回空
+   * 业务操作一律以此为准，不信任客户端自报身份
+   */
+  getBoundContext(ws, roomId) {
+    if (!ws.roomId || !ws.playerId || !ws.memberToken) {
+      return null;
+    }
+    if (roomId && ws.roomId !== roomId) {
+      return null;
+    }
+    const room = this.rooms.get(ws.roomId);
+    if (!room) {
+      return null;
+    }
+    const member = room.players.find((p) => p.id === ws.playerId);
+    if (!member || member.token !== ws.memberToken) {
+      return null;
+    }
+    return { room, member };
   }
 
   /**
    * 创建房间
    */
   createRoom(ws, data) {
-    const { name, playerName, playerCount = 2, initialFund = 0 } = data;
+    const name = clampText(data.name, 30);
+    const playerName = clampText(data.playerName, 20);
+    let playerCount = parseInt(data.playerCount, 10);
+    if (!Number.isFinite(playerCount)) playerCount = 2;
+    playerCount = Math.min(Math.max(playerCount, 2), MAX_PLAYERS);
+    let initialFund = 0;
+    if (
+      data.initialFund !== undefined &&
+      data.initialFund !== null &&
+      data.initialFund !== ""
+    ) {
+      // 初始资金允许 0（不设初始资金）；金额上限与单笔记账一致
+      const n = Math.round(Number(data.initialFund) * 100) / 100;
+      if (!Number.isFinite(n) || n < 0 || n > MAX_AMOUNT) {
+        this.sendError(ws, "初始资金格式不正确（0 - 1000000）");
+        return;
+      }
+      initialFund = n;
+    }
 
-    const creatorId = this.generateId();
+    if (!name) {
+      this.sendError(ws, "请输入房间名称");
+      return;
+    }
+    if (!playerName) {
+      this.sendError(ws, "请输入你的昵称");
+      return;
+    }
+
+    const creatorToken = generateToken();
     const room = {
-      id: this.generateId(),
+      schema: PROTOCOL_VERSION,
+      id: generateId(),
       name,
-      inviteCode: this.generateInviteCode(),
+      inviteCode: this.generateUniqueInviteCode(),
       playerCount,
-      initialFund: parseFloat(initialFund) || 0,
+      initialFund,
       poolAmount: 0,
       operations: [],
       teaRecords: [],
       players: [
         {
-          id: creatorId,
+          id: generateId(),
           name: playerName,
           isCreator: true,
-          initialFund: parseFloat(initialFund) || 0,
+          initialFund,
           joinedAt: Date.now(),
+          token: creatorToken,
         },
         {
           id: "tea-bot",
@@ -387,52 +576,60 @@ class EmbeddedServer {
     };
 
     this.rooms.set(room.id, room);
-    this.bindClientToRoom(ws, room.id, creatorId);
+    this.bindClientToRoom(ws, room.id, room.players[0].id, creatorToken);
+    this.saveRoom(room);
 
     // 只发送给创建者（不需要广播，因为只有创建者在房间里）
-    ws.send(
-      JSON.stringify({
-        type: "roomCreated",
-        data: { room, yourId: creatorId },
-      }),
-    );
+    this.send(ws, "roomCreated", {
+      room: stripRoom(room),
+      yourId: room.players[0].id,
+      yourToken: creatorToken,
+    });
+  }
 
-    console.log(
-      `房间已创建: ${name} (${room.inviteCode}), 初始资金: ${room.initialFund}`,
-    );
+  generateUniqueInviteCode() {
+    for (let i = 0; i < 20; i++) {
+      const code = generateInviteCode();
+      const exists = Array.from(this.rooms.values()).some(
+        (r) => r.inviteCode === code,
+      );
+      if (!exists) {
+        return code;
+      }
+    }
+    return generateInviteCode() + Date.now().toString(36).slice(-2).toUpperCase();
   }
 
   /**
    * 加入房间
    * 身份规则：
-   * - 携带 playerId 且能匹配成员 → 老成员重连（同一身份）
-   * - 昵称与已有成员重复（无论在线离线）→ 拒绝，防止冒名
+   * 1. 携带 playerId + memberToken 且校验通过 → 本人重连
+   * 2. 携带 playerId、服务器无 token 记录（重启后）且昵称一致 → 本人重连
+   * 3. 无有效身份：昵称与在线成员重复 → 拒绝（防冒名）
+   * 4. 昵称与离线成员一致 → 认领离线座位（重签 token，保留历史）
+   * 5. 其余 → 作为新成员加入（受人数上限约束）
    */
   joinRoom(ws, data) {
-    const { inviteCode, playerName, playerId } = data;
+    const inviteCode = clampText(data.inviteCode, 12).toUpperCase();
+    const playerName = clampText(data.playerName, 20);
+    const { playerId, memberToken } = data;
 
     const room = Array.from(this.rooms.values()).find(
       (r) => r.inviteCode === inviteCode,
     );
 
     if (!room) {
-      ws.send(
-        JSON.stringify({
-          type: "error",
-          data: { message: "房间不存在或邀请码错误" },
-        }),
-      );
+      this.sendError(ws, "房间不存在或邀请码错误");
       return;
     }
 
-    // 检查房间是否已解散
     if (room.status === "dissolved") {
-      ws.send(
-        JSON.stringify({
-          type: "error",
-          data: { message: "房间已解散" },
-        }),
-      );
+      this.sendError(ws, "房间已解散");
+      return;
+    }
+
+    if (!playerName) {
+      this.sendError(ws, "请输入你的昵称");
       return;
     }
 
@@ -444,347 +641,351 @@ class EmbeddedServer {
       if (prevRoom && prevMember) {
         this.removeMember(prevRoom, prevMember);
         this.scheduleRoomGC(prevRoom.id);
-        console.log(
-          `${prevMember.name} 加入新房间，已从 ${prevRoom.name} 移除`,
-        );
       }
     }
 
-    // 同一身份重连（携带 playerId）
+    // 1) 本人重连（token 校验）
     if (playerId) {
       const ownMember = room.players.find((p) => p.id === playerId);
-      if (ownMember) {
-        this.bindClientToRoom(ws, room.id, ownMember.id);
-        ws.send(
-          JSON.stringify({
-            type: "roomJoined",
-            data: { room, yourId: ownMember.id },
-          }),
-        );
-        console.log(
-          `成员重连: ${ownMember.name} 回到房间 ${room.name} (${room.inviteCode})`,
-        );
-        return;
+      if (ownMember && !ownMember.isBot) {
+        const tokenValid =
+          ownMember.token && memberToken && ownMember.token === memberToken;
+        const tokenMissingReclaim =
+          !ownMember.token && ownMember.name === playerName;
+
+        if (tokenValid || tokenMissingReclaim) {
+          const token = tokenValid ? ownMember.token : generateToken();
+          if (!tokenValid) {
+            ownMember.token = token;
+          }
+          this.clearGraceTimer(ownMember);
+          this.bindClientToRoom(ws, room.id, ownMember.id, token);
+          this.send(ws, "roomJoined", {
+            room: stripRoom(room),
+            yourId: ownMember.id,
+            yourToken: token,
+            rejoined: true,
+          });
+          return;
+        }
       }
     }
 
-    // 昵称占用检查：已有同名成员一律拒绝（防止冒名控制他人）
+    // 2) 昵称占用检查
     const sameNameMember = room.players.find(
       (p) => p.name === playerName && !p.isBot,
     );
     if (sameNameMember) {
-      ws.send(
-        JSON.stringify({
-          type: "error",
-          data: {
-            message: `昵称「${playerName}」已有人在用，请换一个昵称`,
-          },
-        }),
-      );
+      if (this.isMemberOnline(room.id, sameNameMember.id)) {
+        this.sendError(
+          ws,
+          `昵称「${playerName}」已有人在用，请换一个昵称`,
+        );
+        return;
+      }
+
+      // 3) 认领离线座位（保留成员 ID 与历史），重签 token
+      const token = generateToken();
+      sameNameMember.token = token;
+      this.clearGraceTimer(sameNameMember);
+      this.bindClientToRoom(ws, room.id, sameNameMember.id, token);
+      this.saveRoom(room);
+      this.send(ws, "roomJoined", {
+        room: stripRoom(room),
+        yourId: sameNameMember.id,
+        yourToken: token,
+        rejoined: true,
+      });
       return;
     }
 
-    // 检查房间人数是否已满（不包括茶水bot）
+    // 4) 新成员加入（人数不含茶水bot）
     const realPlayerCount = room.players.filter((p) => !p.isBot).length;
     if (realPlayerCount >= room.playerCount) {
-      ws.send(
-        JSON.stringify({
-          type: "error",
-          data: { message: "房间人数已满" },
-        }),
-      );
+      this.sendError(ws, "房间人数已满");
       return;
     }
 
-    // 添加新玩家
+    const token = generateToken();
     const newPlayer = {
-      id: this.generateId(),
+      id: generateId(),
       name: playerName,
       isCreator: false,
       initialFund: room.initialFund,
       joinedAt: Date.now(),
+      token,
     };
 
     room.players.push(newPlayer);
-    this.bindClientToRoom(ws, room.id, newPlayer.id);
+    this.bindClientToRoom(ws, room.id, newPlayer.id, token);
+    this.saveRoom(room);
 
     // 先发送给新玩家
-    ws.send(
-      JSON.stringify({
-        type: "roomJoined",
-        data: { room, yourId: newPlayer.id },
-      }),
-    );
+    this.send(ws, "roomJoined", {
+      room: stripRoom(room),
+      yourId: newPlayer.id,
+      yourToken: token,
+      rejoined: false,
+    });
 
     // 广播给房间内其他玩家，通知有新玩家加入
     this.broadcastToRoom(room.id, {
       type: "playerJoined",
-      data: { room, player: newPlayer },
+      data: { room: stripRoom(room), player: stripPlayer(newPlayer) },
     });
-
-    console.log(
-      `玩家 ${playerName} 加入房间 ${room.name}，当前玩家数: ${realPlayerCount + 1}/${room.playerCount}`,
-    );
   }
 
   /**
    * 添加资金到池子
    */
   addFund(ws, data) {
-    const { roomId, playerName, amount, description = "" } = data;
-
-    const room = this.rooms.get(roomId);
-    if (!room) {
-      ws.send(
-        JSON.stringify({
-          type: "error",
-          data: { message: "房间不存在" },
-        }),
-      );
+    const ctx = this.getBoundContext(ws, data.roomId);
+    if (!ctx) {
+      this.sendError(ws, "请先加入房间");
       return;
     }
 
-    const player = room.players.find((p) => p.name === playerName);
-    const playerId = player ? player.id : room.players[0].id;
+    const amount = sanitizeAmount(data.amount);
+    if (amount === null) {
+      this.sendError(ws, "请输入有效金额（0.01 - 1000000）");
+      return;
+    }
 
+    const { room, member } = ctx;
     const operation = {
-      id: this.generateId(),
-      playerId,
-      playerName,
-      amount: parseFloat(amount),
-      description,
+      id: generateId(),
+      playerId: member.id,
+      playerName: member.name,
+      amount,
+      description: clampText(data.description, 50) || "存入资金",
       timestamp: Date.now(),
     };
 
     room.operations.push(operation);
-    room.poolAmount += operation.amount;
+    room.poolAmount = Math.round((room.poolAmount + amount) * 100) / 100;
+    this.saveRoom(room);
 
-    // 广播给房间所有人
-    this.broadcastToRoom(roomId, {
+    this.broadcastToRoom(room.id, {
       type: "fundAdded",
-      data: { roomId, operation, poolAmount: room.poolAmount },
+      data: {
+        roomId: room.id,
+        operation,
+        poolAmount: room.poolAmount,
+        room: stripRoom(room),
+      },
     });
-
-    console.log(`资金已添加: ${amount}元, 当前池子: ${room.poolAmount}元`);
   }
 
   /**
    * 从池子取出资金
    */
   subtractFund(ws, data) {
-    const { roomId, playerName, amount, description = "" } = data;
+    const ctx = this.getBoundContext(ws, data.roomId);
+    if (!ctx) {
+      this.sendError(ws, "请先加入房间");
+      return;
+    }
 
-    const room = this.rooms.get(roomId);
-    if (!room) {
-      ws.send(
-        JSON.stringify({
-          type: "error",
-          data: { message: "房间不存在" },
-        }),
+    const amount = sanitizeAmount(data.amount);
+    if (amount === null) {
+      this.sendError(ws, "请输入有效金额（0.01 - 1000000）");
+      return;
+    }
+
+    const { room, member } = ctx;
+    if (amount > room.poolAmount && !amountsEqual(amount, room.poolAmount)) {
+      this.sendError(
+        ws,
+        `取出金额超过流水池余额（当前 ${room.poolAmount.toFixed(2)} 元）`,
       );
       return;
     }
 
-    const player = room.players.find((p) => p.name === playerName);
-    const playerId = player ? player.id : room.players[0].id;
-
     const operation = {
-      id: this.generateId(),
-      playerId,
-      playerName,
-      amount: -parseFloat(amount), // 负数表示取出
-      description,
+      id: generateId(),
+      playerId: member.id,
+      playerName: member.name,
+      amount: -amount, // 负数表示取出
+      description: clampText(data.description, 50) || "取出资金",
       timestamp: Date.now(),
     };
 
     room.operations.push(operation);
-    room.poolAmount += operation.amount;
+    room.poolAmount = Math.round((room.poolAmount - amount) * 100) / 100;
+    this.saveRoom(room);
 
-    // 广播给房间所有人
-    this.broadcastToRoom(roomId, {
+    this.broadcastToRoom(room.id, {
       type: "fundSubtracted",
-      data: { roomId, operation, poolAmount: room.poolAmount },
-    });
-
-    console.log(`资金已取出: ${amount}元, 当前池子: ${room.poolAmount}元`);
-  }
-
-  /**
-   * 添加茶水费
-   */
-  addTeaFee(ws, data) {
-    const { roomId, playerName, amount, description = "" } = data;
-
-    const room = this.rooms.get(roomId);
-    if (!room) {
-      ws.send(
-        JSON.stringify({
-          type: "error",
-          data: { message: "房间不存在" },
-        }),
-      );
-      return;
-    }
-
-    const player = room.players.find((p) => p.name === playerName);
-    const teaBot = room.players.find((p) => p.name === "茶水");
-
-    if (!player || !teaBot) {
-      ws.send(
-        JSON.stringify({
-          type: "error",
-          data: { message: "玩家或茶水bot不存在" },
-        }),
-      );
-      return;
-    }
-
-    const amountValue = parseFloat(amount);
-
-    // 玩家扣钱（存入操作，正数）
-    const playerOperation = {
-      id: this.generateId(),
-      playerId: player.id,
-      playerName: playerName,
-      amount: amountValue, // 正数表示存入（玩家扣钱）
-      description: description,
-      timestamp: Date.now(),
-    };
-
-    // 茶水bot加钱（取出操作，负数）
-    const teaOperation = {
-      id: this.generateId(),
-      playerId: teaBot.id,
-      playerName: "茶水",
-      amount: -amountValue, // 负数表示取出（茶水加钱）
-      description: description,
-      timestamp: Date.now(),
-    };
-
-    room.operations.push(playerOperation);
-    room.operations.push(teaOperation);
-
-    // 流水池不变（一进一出，互相抵消）
-
-    // 广播给房间所有人
-    this.broadcastToRoom(roomId, {
-      type: "teaFeeAdded",
       data: {
-        roomId,
-        playerOperation,
-        teaOperation,
+        roomId: room.id,
+        operation,
         poolAmount: room.poolAmount,
+        room: stripRoom(room),
       },
     });
-
-    console.log(`茶水费已添加: ${playerName} 支付 ${amount}元`);
   }
 
   /**
-   * 计算结算
+   * 添加茶水费（独立记账，不进流水池；结算时按真实人数均摊）
    */
-  calculateSettlement(ws, data) {
-    const { roomId } = data;
-
-    const room = this.rooms.get(roomId);
-    if (!room) {
-      ws.send(
-        JSON.stringify({
-          type: "error",
-          data: { message: "房间不存在" },
-        }),
-      );
+  addTeaFee(ws, data) {
+    const ctx = this.getBoundContext(ws, data.roomId);
+    if (!ctx) {
+      this.sendError(ws, "请先加入房间");
       return;
     }
 
-    // 茶水费总额
-    const totalTeaFee = room.teaRecords.reduce((sum, r) => sum + r.amount, 0);
-    const teaFeePerPlayer = totalTeaFee / room.players.length;
+    const amount = sanitizeAmount(data.amount);
+    if (amount === null) {
+      this.sendError(ws, "请输入有效金额（0.01 - 1000000）");
+      return;
+    }
 
-    // 计算结算结果
-    const settlements = room.players.map((player) => {
-      // 该玩家的存取总额
-      const playerOperations = room.operations.filter(
-        (o) => o.playerId === player.id,
+    const { room, member } = ctx;
+    // 支付玩家：默认当前操作者，可指定房间内其他成员（代付场景）
+    let payer = member;
+    const requestedPayer = clampText(data.playerName, 20);
+    if (requestedPayer && requestedPayer !== member.name) {
+      const target = room.players.find(
+        (p) => p.name === requestedPayer && !p.isBot,
       );
-      const playerTotal = playerOperations.reduce(
-        (sum, o) => sum + o.amount,
-        0,
-      );
+      if (!target) {
+        this.sendError(ws, "支付玩家不存在");
+        return;
+      }
+      payer = target;
+    }
+
+    const teaRecord = {
+      id: generateId(),
+      playerId: payer.id,
+      playerName: payer.name,
+      amount,
+      description: clampText(data.description, 50) || "茶水费",
+      timestamp: Date.now(),
+    };
+
+    room.teaRecords.push(teaRecord);
+    this.saveRoom(room);
+
+    const teaTotal =
+      Math.round(
+        room.teaRecords.reduce((sum, r) => sum + r.amount, 0) * 100,
+      ) / 100;
+
+    this.broadcastToRoom(room.id, {
+      type: "teaFeeAdded",
+      data: {
+        roomId: room.id,
+        teaRecord,
+        teaTotal,
+        room: stripRoom(room),
+      },
+    });
+  }
+
+  /**
+   * 计算结算（全员广播，只读操作）
+   * 口径：净额 = 存取总额 + 本人垫付茶水 - 人均茶水
+   * （茶水不走流水池：垫付者最终从其他人的均摊中收回）
+   */
+  calculateSettlement(ws, data) {
+    const ctx = this.getBoundContext(ws, data.roomId);
+    if (!ctx) {
+      this.sendError(ws, "请先加入房间");
+      return;
+    }
+
+    const { room } = ctx;
+    const realPlayers = room.players.filter((p) => !p.isBot);
+    if (realPlayers.length === 0) {
+      this.sendError(ws, "房间内没有成员");
+      return;
+    }
+
+    const totalTeaFee =
+      Math.round(
+        room.teaRecords.reduce((sum, r) => sum + r.amount, 0) * 100,
+      ) / 100;
+    const teaFeePerPlayer = totalTeaFee / realPlayers.length;
+
+    const settlements = realPlayers.map((player) => {
+      const operationTotal =
+        Math.round(
+          room.operations
+            .filter((o) => o.playerId === player.id)
+            .reduce((sum, o) => sum + o.amount, 0) * 100,
+        ) / 100;
+      const teaPaid =
+        Math.round(
+          room.teaRecords
+            .filter((r) => r.playerId === player.id)
+            .reduce((sum, r) => sum + r.amount, 0) * 100,
+        ) / 100;
 
       return {
         playerId: player.id,
         playerName: player.name,
-        operationTotal: playerTotal,
+        operationTotal,
+        teaPaid,
         teaFeeShare: teaFeePerPlayer,
-        netAmount: playerTotal - teaFeePerPlayer,
+        netAmount:
+          Math.round((operationTotal + teaPaid - teaFeePerPlayer) * 100) / 100,
       };
     });
 
-    const result = {
-      roomId,
-      settlements,
-      poolAmount: room.poolAmount,
-      totalTeaFee,
-      teaFeePerPlayer,
-      calculatedAt: Date.now(),
-    };
-
-    // 广播给房间所有人
-    this.broadcastToRoom(roomId, {
+    this.broadcastToRoom(room.id, {
       type: "settlementCalculated",
-      data: result,
+      data: {
+        roomId: room.id,
+        settlements,
+        poolAmount: room.poolAmount,
+        totalTeaFee,
+        teaFeePerPlayer,
+        calculatedAt: Date.now(),
+      },
     });
-
-    console.log("结算已计算完成");
   }
 
   /**
-   * 解散房间
+   * 解散房间（仅房主）
    */
   dissolveRoom(ws, data) {
-    const { roomId } = data;
+    const ctx = this.getBoundContext(ws, data.roomId);
+    if (!ctx) {
+      this.sendError(ws, "请先加入房间");
+      return;
+    }
+    const { room, member } = ctx;
 
-    const room = this.rooms.get(roomId);
-    if (!room) {
-      ws.send(
-        JSON.stringify({
-          type: "error",
-          data: { message: "房间不存在" },
-        }),
-      );
+    if (!member.isCreator) {
+      this.sendError(ws, "只有房主可以解散房间");
       return;
     }
 
-    // 标记房间为已解散
     room.status = "dissolved";
-
-    // 广播给所有客户端
-    this.broadcastToRoom(roomId, {
+    this.broadcastToRoom(room.id, {
       type: "roomDissolved",
-      data: { roomId },
+      data: { roomId: room.id, inviteCode: room.inviteCode },
     });
 
-    // 从房间列表中删除
-    this.rooms.delete(roomId);
-
-    console.log(`房间已解散: ${room.name} (${room.inviteCode})`);
+    this.disposeRoom(room.id);
+    this.deleteRoomFile(room.id);
   }
 
   /**
-   * 清零房间
+   * 清零房间（仅房主）：清空流水与茶水，保留房间和成员
    */
   resetRoom(ws, data) {
-    const { roomId } = data;
+    const ctx = this.getBoundContext(ws, data.roomId);
+    if (!ctx) {
+      this.sendError(ws, "请先加入房间");
+      return;
+    }
+    const { room, member } = ctx;
 
-    const room = this.rooms.get(roomId);
-    if (!room) {
-      ws.send(
-        JSON.stringify({
-          type: "error",
-          data: { message: "房间不存在" },
-        }),
-      );
+    if (!member.isCreator) {
+      this.sendError(ws, "只有房主可以清零房间");
       return;
     }
 
@@ -792,17 +993,16 @@ class EmbeddedServer {
     room.initialFund = 0;
     room.operations = [];
     room.teaRecords = [];
-    room.players = room.players.map((player) => ({
-      ...player,
-      initialFund: 0,
-    }));
-
-    this.broadcastToRoom(roomId, {
-      type: "roomReset",
-      data: { room },
+    // 就地更新，保留成员的 token 与宽限定时器
+    room.players.forEach((player) => {
+      player.initialFund = 0;
     });
+    this.saveRoom(room);
 
-    console.log(`房间已清零: ${room.name} (${room.inviteCode})`);
+    this.broadcastToRoom(room.id, {
+      type: "roomReset",
+      data: { room: stripRoom(room) },
+    });
   }
 
   /**
@@ -813,11 +1013,13 @@ class EmbeddedServer {
     const clients = this.roomClients.get(roomId);
     if (!clients) return;
 
-    clients.forEach((client) => {
+    for (const client of Array.from(clients)) {
       if (client.readyState === WebSocket.OPEN) {
         client.send(msg);
+      } else {
+        clients.delete(client);
       }
-    });
+    }
   }
 
   /**
@@ -832,6 +1034,9 @@ class EmbeddedServer {
         this.roomClients.delete(ws.roomId);
       }
     }
+    ws.roomId = null;
+    ws.playerId = null;
+    ws.memberToken = null;
   }
 
   /**
@@ -841,26 +1046,28 @@ class EmbeddedServer {
     const clients = this.roomClients.get(roomId);
     if (clients && clients.size > 0) return;
     if (this.roomGCTimers.has(roomId)) return;
+    if (!this.rooms.has(roomId)) return;
 
     const timer = setTimeout(() => {
       this.roomGCTimers.delete(roomId);
       const clientsNow = this.roomClients.get(roomId);
       const room = this.rooms.get(roomId);
       if (room && (!clientsNow || clientsNow.size === 0)) {
-        this.rooms.delete(roomId);
-        this.roomClients.delete(roomId);
+        this.disposeRoom(roomId);
+        this.deleteRoomFile(roomId);
         console.log(
           `房间 ${room.name} (${room.inviteCode}) 无人在线超过10分钟，已自动清除`,
         );
       }
-    }, 10 * 60 * 1000);
+    }, ROOM_GC_MS);
     this.roomGCTimers.set(roomId, timer);
   }
 
   /**
-   * 从房间移除成员并广播（退出/断开时释放座位）
+   * 释放座位并广播（退出/宽限超时时调用）
    */
   removeMember(room, member) {
+    this.clearGraceTimer(member);
     room.players = room.players.filter((p) => p.id !== member.id);
 
     // 房主离开时把房主身份移交给最早加入的剩余玩家
@@ -874,27 +1081,63 @@ class EmbeddedServer {
       }
     }
 
+    this.saveRoom(room);
     this.broadcastToRoom(room.id, {
       type: "playerLeft",
-      data: { room, player: member },
+      data: { room: stripRoom(room), player: stripPlayer(member) },
     });
   }
 
   /**
-   * 处理客户端断开：非房主成员断开即释放座位；房主身份保留供重连
+   * 处理客户端断开：
+   * - 房主断开：座位保留，等待重连
+   * - 普通成员断开：60 秒宽限期内可自动回归，超时释放座位
    */
   handleDisconnect(ws) {
+    const roomId = ws.roomId;
+
+    if (!roomId || !ws.playerId) {
+      this.unbindClient(ws);
+      return;
+    }
+
+    const room = this.rooms.get(roomId);
+    const member = room && room.players.find((p) => p.id === ws.playerId);
     this.unbindClient(ws);
 
-    if (ws.roomId && ws.playerId) {
-      const room = this.rooms.get(ws.roomId);
-      const member = room && room.players.find((p) => p.id === ws.playerId);
-      if (room && member && !member.isCreator) {
-        this.removeMember(room, member);
-        console.log(`成员 ${member.name} 断开连接，已释放座位`);
-      }
-      this.scheduleRoomGC(ws.roomId);
+    if (!room || !member) {
+      this.scheduleRoomGC(roomId);
+      return;
     }
+
+    // 该成员还有其他活跃连接（多标签页/新连接已接管）时不进入宽限
+    if (this.isMemberOnline(room.id, member.id)) {
+      return;
+    }
+
+    if (member.isCreator) {
+      // 房主座位长期保留，等待重连
+      console.log(`房主 ${member.name} 断开连接，座位保留等待重连`);
+      this.scheduleRoomGC(room.id);
+      return;
+    }
+
+    console.log(`成员 ${member.name} 断开连接，${MEMBER_GRACE_MS / 1000}s 宽限期内可重连`);
+    this.clearGraceTimer(member);
+    member.disconnectTimer = setTimeout(() => {
+      member.disconnectTimer = null;
+      const roomNow = this.rooms.get(room.id);
+      const memberNow =
+        roomNow && roomNow.players.find((p) => p.id === member.id);
+      if (!roomNow || !memberNow) return;
+      if (this.isMemberOnline(roomNow.id, memberNow.id)) return;
+
+      console.log(`成员 ${memberNow.name} 宽限期结束，释放座位`);
+      this.removeMember(roomNow, memberNow);
+      this.scheduleRoomGC(roomNow.id);
+    }, MEMBER_GRACE_MS);
+
+    this.scheduleRoomGC(room.id);
   }
 
   /**
@@ -912,34 +1155,119 @@ class EmbeddedServer {
 
     if (room && member) {
       this.removeMember(room, member);
-      console.log(`成员 ${member.name} 退出房间 ${room.name}`);
       this.scheduleRoomGC(room.id);
     }
   }
 
   /**
-   * 生成唯一ID
+   * 从内存中移除房间并清理定时器
    */
-  generateId() {
-    return `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+  disposeRoom(roomId) {
+    if (this.roomGCTimers.has(roomId)) {
+      clearTimeout(this.roomGCTimers.get(roomId));
+      this.roomGCTimers.delete(roomId);
+    }
+    if (this.saveTimers.has(roomId)) {
+      clearTimeout(this.saveTimers.get(roomId));
+      this.saveTimers.delete(roomId);
+    }
+    const room = this.rooms.get(roomId);
+    if (room) {
+      room.players.forEach((p) => this.clearGraceTimer(p));
+    }
+    this.rooms.delete(roomId);
+    this.roomClients.delete(roomId);
   }
 
   /**
-   * 生成6位邀请码
+   * 持久化：房间变更防抖落盘（临时文件 + 原子重命名）
    */
-  generateInviteCode() {
-    const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-    let code = "";
-    for (let i = 0; i < 6; i++) {
-      code += chars.charAt(Math.floor(Math.random() * chars.length));
+  saveRoom(room) {
+    if (!room || room.status !== "active") return;
+    if (this.saveTimers.has(room.id)) {
+      clearTimeout(this.saveTimers.get(room.id));
     }
-    return code;
+    this.saveTimers.set(
+      room.id,
+      setTimeout(() => {
+        this.saveTimers.delete(room.id);
+        this.writeRoomFile(room);
+      }, SAVE_DEBOUNCE_MS),
+    );
+  }
+
+  writeRoomFile(room) {
+    try {
+      fs.mkdirSync(this.dataDir, { recursive: true });
+      const filePath = path.join(this.dataDir, `${room.id}.json`);
+      const tmpPath = `${filePath}.tmp`;
+      const payload = {
+        ...stripRoom(room),
+        // token 不落盘：重启后通过「昵称认领离线座位」恢复身份
+        players: (room.players || []).map((p) => {
+          const { token, disconnectTimer, ...rest } = p;
+          return rest;
+        }),
+      };
+      fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), "utf8");
+      fs.renameSync(tmpPath, filePath);
+    } catch (err) {
+      console.error("房间数据保存失败:", err.message);
+    }
+  }
+
+  deleteRoomFile(roomId) {
+    try {
+      const filePath = path.join(this.dataDir, `${roomId}.json`);
+      if (fs.existsSync(filePath)) {
+        fs.unlinkSync(filePath);
+      }
+    } catch (err) {
+      console.error("房间数据删除失败:", err.message);
+    }
+  }
+
+  /**
+   * 启动时恢复落盘房间（仅识别 schema: 2，旧格式自动忽略）
+   */
+  loadRooms() {
+    let files = [];
+    try {
+      if (!fs.existsSync(this.dataDir)) {
+        return;
+      }
+      files = fs.readdirSync(this.dataDir).filter((f) => f.endsWith(".json"));
+    } catch (err) {
+      console.error("读取房间数据目录失败:", err.message);
+      return;
+    }
+
+    for (const file of files) {
+      try {
+        const raw = fs.readFileSync(path.join(this.dataDir, file), "utf8");
+        const room = JSON.parse(raw);
+        if (room && room.schema === PROTOCOL_VERSION && room.id && room.inviteCode) {
+          room.players = (room.players || []).map((p) => ({
+            ...p,
+            token: undefined,
+            disconnectTimer: null,
+          }));
+          this.rooms.set(room.id, room);
+        }
+      } catch (err) {
+        console.error(`跳过无效房间数据文件 ${file}:`, err.message);
+      }
+    }
   }
 
   /**
    * 停止服务器
    */
   stop() {
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
     if (this.wsServer) {
       this.wsServer.close();
     }
@@ -954,6 +1282,15 @@ class EmbeddedServer {
 if (require.main === module) {
   const server = new EmbeddedServer();
   server.start();
+
+  process.on("SIGINT", () => {
+    server.stop();
+    process.exit(0);
+  });
+  process.on("SIGTERM", () => {
+    server.stop();
+    process.exit(0);
+  });
 }
 
 module.exports = EmbeddedServer;

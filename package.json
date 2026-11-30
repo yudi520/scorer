@@ -1,6 +1,6 @@
 {
   "name": "scorer-h5",
-  "version": "1.0.0",
+  "version": "1.2.0",
   "description": "计分器 H5 应用",
   "main": "main.js",
   "scripts": {
@@ -8,8 +8,6 @@
     "dev:h5": "vite --mode h5",
     "dev:embedded": "node scripts/dev-embedded.js",
     "start": "node scripts/start-server.js",
-    "build:mp-weixin": "uni build --platform mp-weixin",
-    "dev:mp-weixin": "uni --platform mp-weixin",
     "server": "node server/embedded-server.js",
     "dev:all": "concurrently \"npm run dev:h5\" \"npm run server\"",
     "build:apk": "build-apk.bat"

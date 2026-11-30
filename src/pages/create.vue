@@ -70,7 +70,6 @@
 </template>
 
 <script>
-import localDataService from '@/utils/localDataService.js'
 import socketService from '@/utils/socket.js'
 import { saveRecentRoom, updateStoredRoom, savePlayerIdentity } from '@/utils/roomStorage.js'
 
@@ -93,10 +92,9 @@ export default {
   },
 
   onUnload() {
-    localDataService.off('roomCreated');
-    localDataService.off('error');
     socketService.off('roomCreated');
     socketService.off('error');
+    socketService.off('connectionState');
     this.teardownEmbeddedRuntimeListeners();
     if (this.cleanupTimeout) {
       this.cleanupTimeout();
@@ -106,23 +104,11 @@ export default {
 
   methods: {
     setupListeners() {
-      localDataService.on('roomCreated', (data) => {
-        this.isCreating = false;
-        uni.hideLoading();
-        uni.setStorageSync('currentRoom', data.room);
-        saveRecentRoom(data.room);
-        uni.navigateTo({ url: '/pages/room' });
-      });
-
-      localDataService.on('error', (data) => {
-        this.isCreating = false;
-        uni.hideLoading();
-        uni.showToast({ title: data.message, icon: 'none' });
-      });
-
       // 监听 WebSocket 消息（所有模式都支持）
       socketService.on('roomCreated', (data) => {
-        console.log('收到 WebSocket roomCreated 事件:', data);
+        // 仅响应本页发起的创建；残留页面实例不应重复导航
+        if (!this.isCreating) return;
+
         // 清理超时定时器
         if (this.cleanupTimeout) {
           this.cleanupTimeout();
@@ -132,20 +118,23 @@ export default {
         uni.hideLoading();
         if (data && data.room) {
           uni.setStorageSync('currentRoom', data.room);
-          // 保存身份（服务器分配的成员 id + 昵称），重连时防冒名
+          // 保存身份（服务器分配的成员 id + 昵称 + 令牌），重连时防冒名
           if (data.yourId) {
-            savePlayerIdentity(data.room.inviteCode, data.yourId, this.playerName.trim());
+            savePlayerIdentity(data.room.inviteCode, data.yourId, this.playerName.trim(), data.yourToken);
           }
           // 保存当前玩家名称
           uni.setStorageSync('currentPlayerName', this.playerName.trim());
           saveRecentRoom(data.room);
           updateStoredRoom(data.room);
+          // 身份载荷由房间页 ensureConnection 记录，这里不重复发送 joinRoom
           uni.navigateTo({ url: '/pages/room?code=' + data.room.inviteCode });
         }
       });
 
       socketService.on('error', (data) => {
-        console.log('收到 WebSocket error 事件:', data);
+        // 仅处理本页创建流程产生的错误
+        if (!this.isCreating) return;
+
         // 清理超时定时器
         if (this.cleanupTimeout) {
           this.cleanupTimeout();
@@ -325,50 +314,31 @@ export default {
     },
 
     createRoom() {
-      console.log('=== createRoom 方法被调用 ===');
-
       const roomName = this.roomName.trim();
       const playerName = this.playerName.trim();
       const playerCount = parseInt(this.playerCount);
       const initialFund = parseFloat(this.initialFund);
 
-      console.log('表单数据:', { roomName, playerName, playerCount, initialFund });
-      console.log('表单数据原始值:', { roomName: this.roomName, playerName: this.playerName });
-
       if (!roomName) {
-        console.log('验证失败: 房间名称为空');
         uni.showToast({ title: '请输入房间名称', icon: 'none' });
         return;
       }
 
       if (!playerName) {
-        console.log('验证失败: 昵称为空');
         uni.showToast({ title: '请输入你的昵称', icon: 'none' });
         return;
       }
 
       if (playerCount < 2) {
-        console.log('验证失败: 玩家人数不足');
         uni.showToast({ title: '至少需要2人', icon: 'none' });
         return;
       }
 
-      console.log('验证通过，开始创建房间');
       this.isCreating = true;
       uni.showLoading({ title: '创建中...' });
 
-      // 详细诊断日志
-      console.log('=== 环境诊断 ===');
-      console.log('window 对象存在:', typeof window !== 'undefined');
-      console.log('embeddedRuntime:', socketService.isEmbeddedRuntime());
-      console.log('window.nodejs 存在:', typeof window !== 'undefined' && typeof window.nodejs !== 'undefined');
-      console.log('window.nodejsReady:', typeof window !== 'undefined' ? window.nodejsReady : 'N/A');
-      console.log('window.nodejsStarting:', typeof window !== 'undefined' ? window.nodejsStarting : 'N/A');
-      console.log('==================');
-
       // 运行时检测是否在 Cordova 环境
       const isEmbeddedRuntime = socketService.isEmbeddedRuntime();
-      console.log('当前环境:', isEmbeddedRuntime ? '嵌入式 App' : 'H5/浏览器');
 
       const startupErrorMessage = isEmbeddedRuntime
         ? this.getEmbeddedRuntimeErrorMessage()
@@ -390,10 +360,6 @@ export default {
       // 设置超时处理，20秒后重置状态（Cordova 环境需要更长时间）
       const timeoutDuration = isEmbeddedRuntime ? 20000 : 10000;
       const timeoutId = setTimeout(() => {
-        console.log('=== 创建房间超时 ===');
-        console.log('isCreating:', this.isCreating);
-        console.log('socketService.isConnected:', socketService.isConnected);
-        console.log('window.nodejsReady:', typeof window !== 'undefined' ? window.nodejsReady : 'N/A');
         this.isCreating = false;
         uni.hideLoading();
         uni.showToast({
@@ -404,17 +370,13 @@ export default {
       }, timeoutDuration);
 
       setTimeout(() => {
-        console.log('=== 开始连接 WebSocket ===');
-        console.log('目标服务器:', socketService.serverUrl);
-
         const connectPromise = isEmbeddedRuntime
           ? this.waitForEmbeddedServerReady()
               .then(() => socketService.connect())
           : socketService.connect();
 
         connectPromise.then(() => {
-          console.log('WebSocket 连接成功，发送创建房间消息');
-          const message = {
+          socketService.send({
             type: 'createRoom',
             data: {
               name: roomName,
@@ -422,14 +384,9 @@ export default {
               playerCount: playerCount,
               initialFund: isNaN(initialFund) ? 0 : initialFund
             }
-          };
-          console.log('发送消息:', message);
-          socketService.send(message);
+          });
         }).catch(err => {
-          console.error('=== 连接服务器失败 ===');
-          console.error('错误对象:', err);
-          console.error('错误消息:', err ? err.message : 'unknown');
-          console.error('错误堆栈:', err ? err.stack : 'no stack');
+          console.error('连接服务器失败:', err ? err.message : 'unknown');
           clearTimeout(timeoutId);
           this.cleanupTimeout = null;
           this.isCreating = false;

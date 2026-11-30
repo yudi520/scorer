@@ -11,7 +11,7 @@ const path = require('path');
 console.log('🚀 启动嵌入式服务器...');
 
 // 检查 H5 构建文件是否存在
-const indexPath = path.join(__dirname, '../dist/build/h5/index.html');
+const indexPath = path.join(__dirname, '../dist/index.html');
 
 if (!fs.existsSync(indexPath)) {
   console.log('');

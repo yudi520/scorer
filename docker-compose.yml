@@ -8,6 +8,9 @@ services:
       - "19721:19721"
     environment:
       - PORT=19721
+    volumes:
+      # 房间数据持久化（重启容器不丢房间）
+      - ./scorer-data:/app/server/data
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:19721/"]
       interval: 30s

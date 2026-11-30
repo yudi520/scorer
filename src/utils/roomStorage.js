@@ -41,21 +41,31 @@ function clearCurrentRoom() {
 }
 
 /**
- * 玩家身份（房间邀请码 → { playerId, name }）
- * 加入/重连时：昵称与身份记录一致才携带 playerId，
- * 服务器据此识别"我是我"，防止昵称冒名
+ * 玩家身份（房间邀请码 → { playerId, name, token }）
+ * - 加入/重连时携带 playerId + token，服务器据此识别"我是我"，防止昵称冒名
+ * - token 由服务器在创建/加入时签发，仅保存在本机
  */
-function savePlayerIdentity(inviteCode, playerId, name) {
+function savePlayerIdentity(inviteCode, playerId, name, token) {
   if (!inviteCode || !playerId) return;
   const map = uni.getStorageSync(PLAYER_IDENTITY_KEY) || {};
-  map[inviteCode] = { playerId, name: name || "" };
+  const prev = map[inviteCode] || {};
+  map[inviteCode] = {
+    playerId,
+    name: name || prev.name || '',
+    token: token || prev.token || '',
+  };
   uni.setStorageSync(PLAYER_IDENTITY_KEY, map);
 }
 
 function getPlayerIdentity(inviteCode) {
   if (!inviteCode) return null;
   const map = uni.getStorageSync(PLAYER_IDENTITY_KEY) || {};
-  return map[inviteCode] || null;
+  const identity = map[inviteCode] || null;
+  if (identity && !identity.token && identity.playerId) {
+    // 兼容旧版本身份记录（无 token）：仅保留 playerId/name
+    return identity;
+  }
+  return identity;
 }
 
 function removePlayerIdentity(inviteCode) {

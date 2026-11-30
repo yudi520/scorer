@@ -15,6 +15,9 @@ docs/
 logcat_output.txt
 temp/
 
+# 服务器运行时数据（房间落盘 JSON）
+server/data/
+
 # AI/IDE 本地目录
 .claude/
 .trae/
